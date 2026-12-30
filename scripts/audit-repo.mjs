@@ -25,7 +25,13 @@ const isDatedFile = (file) => {
 // archival and not this repo's to fix.
 const VENDORED_SEGMENT = /^(vendor|vendored|third[-_]?party|thirdparty|license-evidence|evidence|snapshots?)$/i;
 const isVendoredPath = (relPath) => relPath.split('/').some((seg) => VENDORED_SEGMENT.test(seg));
-const ARCHIVE_DIR_NAMES = new Set(['plan', 'plans', 'archive', 'archives', 'historical']);
+const ARCHIVE_DIR_NAMES = new Set(['plan', 'plans', 'spec', 'specs', 'archive', 'archives', 'historical']);
+// Conventional root-level markdown that does not need to move under docs/.
+const ROOT_DOC_ALLOW = new Set([
+  'readme.md', 'claude.md', 'agents.md', 'gemini.md', 'contributing.md',
+  'changelog.md', 'license.md', 'security.md', 'code_of_conduct.md',
+  'architecture.md', 'todo.md', 'roadmap.md',
+]);
 const AGENT_DOC_LIMIT = 800; // lines
 const HUGE_MD_LIMIT = 1000; // lines
 
@@ -85,6 +91,9 @@ for (const entry of readdirSync(root, { withFileTypes: true })) {
     } else {
       add('WARN', 'scratch-dir', `scratch directory at repo root is not git-ignored: ${relPath}/`, relPath);
     }
+  }
+  if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && !ROOT_DOC_ALLOW.has(entry.name.toLowerCase())) {
+    add('WARN', 'root-docs', `non-standard document at repo root: ${relPath} (move under docs/ — dated research/plans to docs/research/ — and link from the docs index)`, relPath);
   }
 }
 
@@ -181,7 +190,7 @@ if (existsSync(docsDir)) {
     }
   }
 }
-for (const name of ['plans', 'plan', 'archive']) {
+for (const name of ['plans', 'plan', 'specs', 'spec', 'archive']) {
   const full = join(docsDir, name);
   if (existsSync(full) && statSync(full).isDirectory()) archiveDirs.add(full);
 }
@@ -240,7 +249,11 @@ for (const file of markdownFiles) {
   if (basename(file).toLowerCase() === 'changelog.md') continue;
   const lines = linesOf(file);
   if (lines > HUGE_MD_LIMIT) {
-    add('INFO', 'large-markdown', `${rel(file)} is ${lines} lines (> ${HUGE_MD_LIMIT}); consider splitting`, rel(file));
+    const isTracker = /^(todo|roadmap)\.md$/i.test(basename(file));
+    const hint = isTracker
+      ? 'archive completed sections under docs/archive/ and link them'
+      : 'consider splitting';
+    add('INFO', 'large-markdown', `${rel(file)} is ${lines} lines (> ${HUGE_MD_LIMIT}); ${hint}`, rel(file));
   }
 }
 
