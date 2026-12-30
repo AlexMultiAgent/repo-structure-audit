@@ -39,3 +39,7 @@ The script is read-only and needs only Node. `--fail` exits 1 when any warning i
 | `large-markdown` | markdown files over 1000 lines (info) |
 
 See [SKILL.md](SKILL.md) for the agent workflow and fix playbook.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
