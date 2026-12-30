@@ -2,10 +2,14 @@
 // Repository structure audit — read-only.
 // Usage: node audit-repo.mjs [repo-root] [--fail]
 // Prints findings and exits 0. With --fail, exits 1 when any WARN is reported.
+//
+// Works for code repositories and for document / research workspaces that use
+// numbered top-level folders (01_…, 02_…), dated quarantine folders
+// (_待清理_YYYYMMDD, _archive_YYYYMMDD) and a root README as the directory map.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
 const args = process.argv.slice(2);
 const failOnFindings = args.includes('--fail');
@@ -26,6 +30,12 @@ const isDatedFile = (file) => {
 const VENDORED_SEGMENT = /^(vendor|vendored|third[-_]?party|thirdparty|license-evidence|evidence|snapshots?)$/i;
 const isVendoredPath = (relPath) => relPath.split('/').some((seg) => VENDORED_SEGMENT.test(seg));
 const ARCHIVE_DIR_NAMES = new Set(['plan', 'plans', 'spec', 'specs', 'archive', 'archives', 'historical']);
+// Dated quarantine / cleanup folders used by document workspaces, e.g.
+// `_待清理_20261231/`, `_archive_2026-12-31/`, `_旧稿_20261231/`, `archived-2026-12-31/`.
+// They hold removed material and must always carry a README with provenance
+// and restore instructions.
+const QUARANTINE_DIR = /^_(?:待清理|archive|archiv|archived|历史|旧稿|旧版|备份|trash|to[-_]?delete)|^(?:archive|archived|historical|old|backup|trash)[-_]/i;
+const isArchiveDirName = (name) => ARCHIVE_DIR_NAMES.has(name.toLowerCase()) || QUARANTINE_DIR.test(name);
 // Conventional root-level markdown that does not need to move under docs/.
 // CLAUDE.local.md is the personal, usually git-ignored companion to CLAUDE.md;
 // NOTICE / PRIVACY / THIRD-PARTY-NOTICES are standard legal/provenance files
@@ -36,8 +46,19 @@ const ROOT_DOC_ALLOW = new Set([
   'third-party-notices.md', 'code_of_conduct.md',
   'architecture.md', 'todo.md', 'roadmap.md',
 ]);
+const ROOT_INDEX_NAMES = ['README.md', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'CLAUDE.local.md'];
 const AGENT_DOC_LIMIT = 800; // lines
 const HUGE_MD_LIMIT = 1000; // lines
+// Zero-byte document-like files are almost always truncated downloads. Skip
+// tool profiles, vendored libs and quarantine folders when reporting them.
+const EMPTY_DOC_EXT = new Set([
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.md', '.txt', '.csv', '.tsv',
+  '.epub', '.zip', '.rar', '.7z', '.png', '.jpg', '.jpeg', '.webp', '.gif',
+]);
+const TOOL_PROFILE_SEGMENT = /(^_pylibs$|^_vendor$|^node_modules$|^site-packages$|^vendor$|profile)/i;
+// Words on a line that mark a historical / moved-path mention rather than a
+// current path reference.
+const HISTORICAL_LINE = /原位置|原路径|原目录|现位置|原处|移入|移走|已移|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除/;
 
 const findings = [];
 function add(level, check, message, path) {
@@ -67,6 +88,7 @@ function walk(dir, out = []) {
 }
 
 function isGitIgnored(relPath) {
+  if (!existsSync(join(root, '.git'))) return false;
   try {
     execFileSync('git', ['-C', root, 'check-ignore', '-q', relPath], { stdio: 'ignore' });
     return true;
@@ -83,10 +105,26 @@ function rel(file) {
   return relative(root, file).split('\\').join('/');
 }
 
+function isInArchive(relPath) {
+  return relPath.split('/').some((seg) => isArchiveDirName(seg));
+}
+
 const allFiles = walk(root);
+const rootEntries = readdirSync(root, { withFileTypes: true });
+const NON_PROJECT_DIR = /^(__pycache__|__MACOSX)$/i;
+const topDirs = rootEntries
+  .filter((entry) => entry.isDirectory() && !shouldSkipDir(entry.name) && !NON_PROJECT_DIR.test(entry.name))
+  .map((entry) => entry.name);
+const rootIndexText = ROOT_INDEX_NAMES
+  .map((name) => join(root, name))
+  .filter((file) => existsSync(file))
+  .map((file) => readFileSync(file, 'utf8'))
+  .join('\n');
+const rootReadmePath = join(root, 'README.md');
+const rootReadmeText = existsSync(rootReadmePath) ? readFileSync(rootReadmePath, 'utf8') : '';
 
 // --- 1. Root build artifacts and scratch directories -----------------------
-for (const entry of readdirSync(root, { withFileTypes: true })) {
+for (const entry of rootEntries) {
   const relPath = entry.name;
   if (entry.isFile() && ARTIFACT_FILE.test(entry.name)) {
     add('WARN', 'root-artifacts', `build artifact at repo root: ${relPath} (move to a git-ignored scratch dir or delete)`, relPath);
@@ -99,7 +137,36 @@ for (const entry of readdirSync(root, { withFileTypes: true })) {
     }
   }
   if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && !ROOT_DOC_ALLOW.has(entry.name.toLowerCase())) {
-    add('WARN', 'root-docs', `non-standard document at repo root: ${relPath} (move under docs/ — dated research/plans to docs/research/ — and link from the docs index)`, relPath);
+    // A root-level rulebook / guide that the root README or CLAUDE.md itself
+    // names (e.g. 规范_命名与归档.md) is intentional: allow it as registered.
+    if (rootIndexText.includes(entry.name)) {
+      add('INFO', 'root-docs', `root document is registered in README/CLAUDE.md: ${relPath} (treated as intentional)`, relPath);
+    } else {
+      add('WARN', 'root-docs', `non-standard document at repo root: ${relPath} (move under docs/ — dated research/plans to docs/research/ — and link from the docs index, or register it in README.md)`, relPath);
+    }
+  }
+}
+
+// --- 1a. Numbered document-workspace layout --------------------------------
+// Workspaces with numbered top-level folders (01_…, 02_…) use the root README
+// as the directory map. Check numbering is contiguous and every top-level
+// folder is registered in it.
+const numberedDirs = topDirs.filter((name) => /^\d{2}[_.-]/.test(name));
+if (numberedDirs.length >= 2) {
+  const numbers = numberedDirs.map((name) => Number.parseInt(name.slice(0, 2), 10)).sort((a, b) => a - b);
+  const missing = [];
+  for (let n = numbers[0]; n <= numbers[numbers.length - 1]; n += 1) {
+    if (!numbers.includes(n)) missing.push(String(n).padStart(2, '0'));
+  }
+  if (missing.length > 0) {
+    add('WARN', 'numbered-dir-gap', `numbered top-level directories are not contiguous; missing: ${missing.join(', ')} (register or renumber, then update README and 规范)`, '.');
+  }
+  if (rootReadmeText) {
+    for (const name of topDirs) {
+      if (!rootReadmeText.includes(name)) {
+        add('WARN', 'unregistered-dir', `top-level directory is not mentioned in README.md: ${name}/ (add it to the directory map)`, `${name}/`);
+      }
+    }
   }
 }
 
@@ -168,9 +235,18 @@ for (const file of allFiles) {
   }
 }
 
-// --- 4. Archive directories (plans / archive / historical) -----------------
+// --- 4. Archive / quarantine directories -----------------------------------
 const archiveDirs = new Set();
 const archiveWithNote = new Set();
+function hasReadme(dir) {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).some(
+      (entry) => entry.isFile() && /^readme\.md$/i.test(entry.name),
+    );
+  } catch {
+    return false;
+  }
+}
 function registerArchiveDir(full) {
   archiveDirs.add(full);
   // A nested plan/archive dir is already covered when an ancestor archive
@@ -178,11 +254,11 @@ function registerArchiveDir(full) {
   // docs/archive/superpowers/plans/).
   const coveredByAncestor = [...archiveWithNote].some((ancestor) => full.startsWith(ancestor + sep));
   if (coveredByAncestor) return;
-  if (existsSync(join(full, 'README.md'))) {
+  if (hasReadme(full)) {
     archiveWithNote.add(full);
     return;
   }
-  add('WARN', 'archive-note', `archive directory has no README.md stating it is historical: ${rel(full)}/`, rel(full));
+  add('WARN', 'archive-note', `archive directory has no README.md stating it is historical and how to restore it: ${rel(full)}/`, rel(full));
 }
 // Scan the whole repository, not only docs/: plan/spec folders can sit at the
 // root or inside a package (e.g. `specs/`, `VSC-plugin-.../specs/`).
@@ -198,9 +274,10 @@ while (dirStack.length > 0) {
   for (const entry of entries) {
     if (!entry.isDirectory() || shouldSkipDir(entry.name)) continue;
     const full = join(dir, entry.name);
-    if (ARCHIVE_DIR_NAMES.has(entry.name.toLowerCase())) {
+    if (isArchiveDirName(entry.name)) {
       const md = walk(full).filter((file) => file.toLowerCase().endsWith('.md'));
-      if (md.some((file) => basename(file).toLowerCase() !== 'readme.md')) {
+      const isQuarantine = QUARANTINE_DIR.test(entry.name);
+      if (isQuarantine || md.some((file) => basename(file).toLowerCase() !== 'readme.md')) {
         registerArchiveDir(full);
       }
     }
@@ -208,10 +285,37 @@ while (dirStack.length > 0) {
   }
 }
 
+// --- 4b. Regenerated caches and truncated empty documents ------------------
+for (const file of allFiles) {
+  const relPath = rel(file);
+  if (isInArchive(relPath) || isVendoredPath(relPath)) continue;
+  const segments = relPath.split('/');
+  const name = segments[segments.length - 1];
+  const inCache = segments.includes('__pycache__') || /\.(pyc|pyo)$/i.test(name);
+  if (inCache) {
+    add('WARN', 'cache-artifacts', `generated Python cache outside a quarantine/archive dir: ${relPath} (move it to a dated cleanup dir or delete it — it is regenerable)`, relPath);
+    continue;
+  }
+  if (name.startsWith('.') || name.endsWith('.downloading')) continue;
+  const ext = extname(name).toLowerCase();
+  if (ext !== '' && !EMPTY_DOC_EXT.has(ext)) continue;
+  if (segments.some((seg) => TOOL_PROFILE_SEGMENT.test(seg))) continue;
+  let size = 0;
+  try {
+    size = statSync(file).size;
+  } catch {
+    continue;
+  }
+  if (size === 0) {
+    add('INFO', 'empty-file', `zero-byte document-like file: ${relPath} (likely a truncated download; verify before moving to a quarantine dir)`, relPath);
+  }
+}
+
 // --- 5. Broken relative links in markdown ----------------------------------
 const LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
 const REF_DEF_RE = /^\s*\[[^\]]+\]:\s*(\S+)/;
 const SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const BACKTICK_RE = /`([^`\n]+)`/g;
 
 const markdownFiles = allFiles.filter((file) => {
   if (!file.toLowerCase().endsWith('.md')) return false;
@@ -223,9 +327,12 @@ const markdownFiles = allFiles.filter((file) => {
   return true;
 });
 
+const topDirPrefixes = topDirs.map((name) => `${name}/`);
+
 for (const file of markdownFiles) {
   const lines = readFileSync(file, 'utf8').split(/\r?\n/);
   let inFence = false;
+  let inMovedTable = false;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (/^\s*(```|~~~)/.test(line)) {
@@ -233,6 +340,13 @@ for (const file of markdownFiles) {
       continue;
     }
     if (inFence) continue;
+    const isTableRow = /^\s*\|/.test(line);
+    if (isTableRow && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+      inMovedTable = HISTORICAL_LINE.test(line);
+    } else if (!isTableRow) {
+      inMovedTable = false;
+    }
+    if (isTableRow && inMovedTable) continue;
     const stripped = line.replace(/`[^`]*`/g, '');
     const targets = [];
     for (const match of stripped.matchAll(LINK_RE)) targets.push(match[1]);
@@ -254,6 +368,20 @@ for (const file of markdownFiles) {
         add('WARN', 'broken-link', `broken relative link "${raw}" in ${rel(file)}:${i + 1}`, rel(file));
       }
     }
+    // Backticked project-relative path mentions (`04_投稿与选刊/xxx.md`), the
+    // way document workspaces usually cite files. Historical move/rename rows
+    // are skipped via HISTORICAL_LINE; placeholders are skipped by syntax.
+    if (HISTORICAL_LINE.test(line)) continue;
+    for (const match of line.matchAll(BACKTICK_RE)) {
+      const token = match[1].trim();
+      if (!token || /[\s…*<>{}|]/.test(token)) continue;
+      if (!topDirPrefixes.some((prefix) => token.startsWith(prefix))) continue;
+      if (!token.includes('/')) continue;
+      const candidates = [resolve(root, token), resolve(dirname(file), token)];
+      if (!candidates.some((candidate) => existsSync(candidate))) {
+        add('WARN', 'inline-path', `backticked path does not exist "${token}" in ${rel(file)}:${i + 1} (fix the path or mark the line as historical)`, rel(file));
+      }
+    }
   }
 }
 
@@ -267,6 +395,20 @@ for (const file of markdownFiles) {
       ? 'archive completed sections under docs/archive/ and link them'
       : 'consider splitting';
     add('INFO', 'large-markdown', `${rel(file)} is ${lines} lines (> ${HUGE_MD_LIMIT}); ${hint}`, rel(file));
+  }
+}
+
+// --- 7. Mixed line endings in markdown -------------------------------------
+// A file that holds both CRLF and bare LF churns on every edit. Skip archived
+// / historical snapshots: they are kept byte-for-byte.
+for (const file of markdownFiles) {
+  const relPath = rel(file);
+  if (/历史|旧稿|旧版|archive|backup/i.test(relPath)) continue;
+  const text = readFileSync(file, 'utf8');
+  const crlf = (text.match(/\r\n/g) || []).length;
+  const lf = (text.match(/\n/g) || []).length - crlf;
+  if (crlf > 0 && lf > 0) {
+    add('WARN', 'mixed-line-endings', `${relPath} mixes CRLF (${crlf}) and LF (${lf}) line endings; normalize to the convention the project declares for this directory`, relPath);
   }
 }
 
