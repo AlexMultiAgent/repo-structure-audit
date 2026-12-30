@@ -123,6 +123,28 @@ const rootIndexText = ROOT_INDEX_NAMES
 const rootReadmePath = join(root, 'README.md');
 const rootReadmeText = existsSync(rootReadmePath) ? readFileSync(rootReadmePath, 'utf8') : '';
 
+// Package roots are directories that own their own manifest. In a monorepo,
+// docs often cite paths relative to a package root (e.g. `scripts/package.py`
+// under dify-plugin-MD2Docx/) rather than to the repository root.
+const PACKAGE_MARKERS = ['package.json', 'manifest.yaml', 'pyproject.toml', 'setup.py', 'Cargo.toml', 'go.mod'];
+const packageRoots = new Set([root]);
+function collectPackageRoots(dir) {
+  if (dir !== root && PACKAGE_MARKERS.some((marker) => existsSync(join(dir, marker)))) {
+    packageRoots.add(dir);
+  }
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || shouldSkipDir(entry.name)) continue;
+    collectPackageRoots(join(dir, entry.name));
+  }
+}
+collectPackageRoots(root);
+
 // --- 1. Root build artifacts and scratch directories -----------------------
 for (const entry of rootEntries) {
   const relPath = entry.name;
@@ -293,6 +315,8 @@ for (const file of allFiles) {
   const name = segments[segments.length - 1];
   const inCache = segments.includes('__pycache__') || /\.(pyc|pyo)$/i.test(name);
   if (inCache) {
+    // A git-ignored cache is normal developer output in a code repository.
+    if (isGitIgnored(relPath)) continue;
     add('WARN', 'cache-artifacts', `generated Python cache outside a quarantine/archive dir: ${relPath} (move it to a dated cleanup dir or delete it — it is regenerable)`, relPath);
     continue;
   }
@@ -377,7 +401,7 @@ for (const file of markdownFiles) {
       if (!token || /[\s…*<>{}|]/.test(token)) continue;
       if (!topDirPrefixes.some((prefix) => token.startsWith(prefix))) continue;
       if (!token.includes('/')) continue;
-      const candidates = [resolve(root, token), resolve(dirname(file), token)];
+      const candidates = [dirname(file), ...packageRoots].map((base) => resolve(base, token));
       if (!candidates.some((candidate) => existsSync(candidate))) {
         add('WARN', 'inline-path', `backticked path does not exist "${token}" in ${rel(file)}:${i + 1} (fix the path or mark the line as historical)`, rel(file));
       }

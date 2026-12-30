@@ -38,10 +38,10 @@ The script is read-only and needs only Node. `--fail` exits 1 when any warning i
 | `docs-index` | `docs/` with several markdown files but no `docs/README.md` index |
 | `agent-doc-size` | any `CLAUDE.md`/`AGENTS.md` (root or package subdirectory) over 800 lines |
 | `archive-note` | `plans/`/`specs/`/`archive/` and dated quarantine folders (`_待清理_YYYYMMDD/`, `_archive_*`) without a README stating provenance and how to restore |
-| `cache-artifacts` | regenerated `__pycache__/` or `*.pyc` outside a quarantine/archive folder |
+| `cache-artifacts` | regenerated `__pycache__/` or `*.pyc` outside a quarantine/archive folder (git-ignored caches are skipped) |
 | `empty-file` | zero-byte document-like files (likely truncated downloads) — info |
 | `broken-link` | broken relative links in markdown (dated files and archive folders skipped) |
-| `inline-path` | backticked project-relative paths in current docs that do not resolve (historical move/rename rows skipped) |
+| `inline-path` | backticked project-relative paths in current docs that do not resolve from the repo root, file directory or package root (historical move/rename rows skipped) |
 | `mixed-line-endings` | markdown files mixing CRLF and LF (historical snapshots skipped) |
 | `large-markdown` | markdown files over 1000 lines (info) |
 
