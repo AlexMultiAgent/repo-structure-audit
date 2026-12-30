@@ -73,9 +73,9 @@ node <skill-dir>/scripts/audit-repo.mjs
    `TODO.md` and READMEs too, not just markdown links.
 7. **Packaging exclusion lists are manual in extension repos.** A tool/skill directory such as
    `.claude/` must be excluded in `.vscodeignore` *and* in the packer's forbidden-path list (e.g.
-   `scripts/package-contents.mjs`) and covered by that list's test, or it ships in the VSIX.
+   `<packer>/scripts/package-contents.mjs`) and covered by that list's test, or it ships in the VSIX.
    In a Dify plugin the equivalent file is `.difyignore` (check the packager's forbidden-directory
-   list, e.g. `scripts/verify_package.py`). In a monorepo both files typically live inside their
+   list, e.g. `<plugin>/scripts/verify_package.py`). In a monorepo both files typically live inside their
    package subdirectory, not at the repo root, and must be checked there.
 8. **Document / research workspaces (numbered folders, no git).**
    - The root `README.md` is the directory map: every top-level folder and every
