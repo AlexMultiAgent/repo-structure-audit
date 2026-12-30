@@ -51,3 +51,15 @@ jobs:
           printf '%s\n' "$output"
           grep -q '\[archive-note\]' <<<"$output"
           grep -q '\[packaging-exclusion\]' <<<"$output"
+
+      - name: Smoke-test conventional docs and external-repo citations
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/docs" "$repo/src" "$repo/mcp"
+          printf '# Clean\n' > "$repo/README.md"
+          printf '# Support\n' > "$repo/SUPPORT.md"
+          printf '# Index\n' > "$repo/docs/README.md"
+          printf -- '- Upstream `OtherOrg/tool` (`src/upstream.ts`) — mirrored.\n- `git diff -- src/core` matched `mcp/src/core` once.\n' > "$repo/docs/note.md"
+          node scripts/audit-repo.mjs "$repo" --fail

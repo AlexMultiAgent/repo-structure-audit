@@ -42,7 +42,7 @@ const isArchiveDirName = (name) => ARCHIVE_DIR_NAMES.has(name.toLowerCase()) || 
 // that packaging and marketplace conventions expect at the package root.
 const ROOT_DOC_ALLOW = new Set([
   'readme.md', 'claude.md', 'claude.local.md', 'agents.md', 'gemini.md', 'contributing.md',
-  'changelog.md', 'license.md', 'security.md', 'privacy.md', 'notice.md',
+  'changelog.md', 'license.md', 'security.md', 'support.md', 'privacy.md', 'notice.md',
   'third-party-notices.md', 'code_of_conduct.md',
   'architecture.md', 'todo.md', 'roadmap.md',
 ]);
@@ -67,14 +67,30 @@ const EMPTY_DOC_EXT = new Set([
 ]);
 const TOOL_PROFILE_SEGMENT = /(^_pylibs$|^_vendor$|^node_modules$|^site-packages$|^vendor$|profile)/i;
 // Words on a line that mark a historical / moved-path mention rather than a
-// current path reference.
-const HISTORICAL_LINE = /原位置|原路径|原目录|现位置|原处|移入|移走|已移|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除/;
+// current path reference (Chinese and English prose).
+const HISTORICAL_LINE = /原位置|原路径|原目录|现位置|原处|移入|移走|已移|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除|\b(?:previously|formerly|used to|was moved|were moved|moved from|moved to|renamed|historical|matched|resolved to|would resolve|did not exist|does not exist|never existed|nonexistent|no such file|instead of)\b/i;
 // A backticked path right after a negation is an anti-example
 // (「不要写 `evaluation/results/x.md`」), not a current path reference.
 const NEGATED_MENTION = /(?:不要|别|勿|避免|禁止|反例|错误写法|not\s+write)[^\n`]{0,12}$/i;
 // Prose about an upstream / external repository (「按作者 revision 的 `app/dailv.py` 移植：」)
 // cites another project's paths; they are not expected to exist in this repo.
 const EXTERNAL_LINE = /移植自|移植：|移植:|上游(?:仓库|项目|作者)|原仓库|原项目|外部仓库|外部项目/;
+// A line citing another repository by name — a backticked `owner/repo` that is
+// not rooted at a local top-level folder (`MiniMax-AI/cli`, `Kayuii/kimi-usage`),
+// a capitalised bare `Owner/repo`, a github.com URL or `gh api repos/...` — names
+// paths in that project, not in this repository.
+const EXTERNAL_REPO_URL = /(?:github\.com\/|gh\s+api\s+repos\/)/i;
+const OWNER_REPO_TOKEN = /^[A-Za-z0-9][\w.-]*\/[\w.-]+$/;
+function citesExternalRepo(line) {
+  if (EXTERNAL_REPO_URL.test(line)) return true;
+  for (const match of line.matchAll(BACKTICK_RE)) {
+    const token = match[1].trim();
+    if (!OWNER_REPO_TOKEN.test(token)) continue;
+    if (topDirPrefixes.some((prefix) => token.startsWith(prefix))) continue;
+    return true;
+  }
+  return /(?:^|[^\w/.-])[A-Z][\w.-]*\/[\w.-]+(?=$|[^\w/.-])/.test(line);
+}
 
 const findings = [];
 function add(level, check, message, path) {
@@ -458,7 +474,7 @@ for (const file of markdownFiles) {
     // scratch dirs) are expected to be absent; negated anti-examples and
     // upstream-repository references are skipped.
     if (HISTORICAL_LINE.test(line)) continue;
-    if (EXTERNAL_LINE.test(line)) continue;
+    if (EXTERNAL_LINE.test(line) || citesExternalRepo(line)) continue;
     for (const match of line.matchAll(BACKTICK_RE)) {
       const token = match[1].trim();
       if (!token || /[\s…*<>{}|]/.test(token)) continue;
