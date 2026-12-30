@@ -27,9 +27,13 @@ const VENDORED_SEGMENT = /^(vendor|vendored|third[-_]?party|thirdparty|license-e
 const isVendoredPath = (relPath) => relPath.split('/').some((seg) => VENDORED_SEGMENT.test(seg));
 const ARCHIVE_DIR_NAMES = new Set(['plan', 'plans', 'spec', 'specs', 'archive', 'archives', 'historical']);
 // Conventional root-level markdown that does not need to move under docs/.
+// CLAUDE.local.md is the personal, usually git-ignored companion to CLAUDE.md;
+// NOTICE / PRIVACY / THIRD-PARTY-NOTICES are standard legal/provenance files
+// that packaging and marketplace conventions expect at the package root.
 const ROOT_DOC_ALLOW = new Set([
-  'readme.md', 'claude.md', 'agents.md', 'gemini.md', 'contributing.md',
-  'changelog.md', 'license.md', 'security.md', 'code_of_conduct.md',
+  'readme.md', 'claude.md', 'claude.local.md', 'agents.md', 'gemini.md', 'contributing.md',
+  'changelog.md', 'license.md', 'security.md', 'privacy.md', 'notice.md',
+  'third-party-notices.md', 'code_of_conduct.md',
   'architecture.md', 'todo.md', 'roadmap.md',
 ]);
 const AGENT_DOC_LIMIT = 800; // lines
@@ -79,6 +83,8 @@ function rel(file) {
   return relative(root, file).split('\\').join('/');
 }
 
+const allFiles = walk(root);
+
 // --- 1. Root build artifacts and scratch directories -----------------------
 for (const entry of readdirSync(root, { withFileTypes: true })) {
   const relPath = entry.name;
@@ -102,28 +108,38 @@ for (const entry of readdirSync(root, { withFileTypes: true })) {
 // VSIX unless .vscodeignore excludes it, and the packer's forbidden-path list
 // must agree. Flag any well-known developer directory that is neither.
 const DEV_DIRS = ['.claude', '.superpowers', '.playwright-cli', '.remember', '.vscode-test', 'tmp'];
-const vscodeignorePath = join(root, '.vscodeignore');
-if (existsSync(vscodeignorePath)) {
-  const ignoreLines = readFileSync(vscodeignorePath, 'utf8')
+const IGNORE_FILES = new Set(['.vscodeignore', '.difyignore']);
+function checkIgnoreFile(ignorePath) {
+  const pkgDir = dirname(ignorePath);
+  const ignoreName = basename(ignorePath);
+  const ignoreLines = readFileSync(ignorePath, 'utf8')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'));
   const isIgnoredByList = (dirName) =>
     ignoreLines.some((line) => {
       const trimmed = line.replace(/\/\*\*$/, '').replace(/\/$/, '');
-      if (trimmed === dirName || trimmed === `${dirName}/**` || trimmed === `${dirName}/`) return true;
+      if (trimmed === dirName) return true;
+      if (trimmed.endsWith('*') && dirName.startsWith(trimmed.slice(0, -1))) return true;
       return trimmed.startsWith(`${dirName}/`);
     });
   for (const dirName of DEV_DIRS) {
-    const full = join(root, dirName);
+    const full = join(pkgDir, dirName);
     if (!existsSync(full) || !statSync(full).isDirectory()) continue;
-    if (/^tmp(?:[-.]|$)/.test(dirName) && ignoreLines.some((line) => /^tmp(?:\[[^\]]+\]|[-.''])/.test(line) || line === 'tmp/**')) {
-      continue;
-    }
     if (!isIgnoredByList(dirName)) {
-      add('WARN', 'packaging-exclusion', `${dirName}/ exists but .vscodeignore does not exclude it; it would ship in the VSIX (also add it to the packer's forbidden-path list)`, dirName);
+      const relIgnore = rel(ignorePath);
+      const relDir = rel(full) + '/';
+      add(
+        'WARN',
+        'packaging-exclusion',
+        `${relDir} exists but ${relIgnore} does not exclude it; it would ship in the package (also add it to the packer's forbidden-path list)`,
+        relDir,
+      );
     }
   }
+}
+for (const file of allFiles) {
+  if (IGNORE_FILES.has(basename(file))) checkIgnoreFile(file);
 }
 
 // --- 2. docs/ index --------------------------------------------------------
@@ -141,17 +157,18 @@ if (existsSync(docsDir)) {
 }
 
 // --- 3. Oversized agent instruction docs -----------------------------------
-for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-  const file = join(root, name);
-  if (!existsSync(file)) continue;
+// Any CLAUDE.md / AGENTS.md in the repository (root or a package subdirectory).
+for (const file of allFiles) {
+  const name = basename(file).toLowerCase();
+  if (name !== 'claude.md' && name !== 'agents.md') continue;
   const lines = linesOf(file);
   if (lines > AGENT_DOC_LIMIT) {
-    add('WARN', 'agent-doc-size', `${name} is ${lines} lines (> ${AGENT_DOC_LIMIT}); move long detail to docs/ and link`, name);
+    const relPath = rel(file);
+    add('WARN', 'agent-doc-size', `${relPath} is ${lines} lines (> ${AGENT_DOC_LIMIT}); move long detail to docs/ and link`, relPath);
   }
 }
 
 // --- 4. Archive directories (plans / archive / historical) -----------------
-const allFiles = walk(root);
 const archiveDirs = new Set();
 const archiveWithNote = new Set();
 function registerArchiveDir(full) {
@@ -167,32 +184,28 @@ function registerArchiveDir(full) {
   }
   add('WARN', 'archive-note', `archive directory has no README.md stating it is historical: ${rel(full)}/`, rel(full));
 }
-if (existsSync(docsDir)) {
-  const stack = [docsDir];
-  while (stack.length > 0) {
-    const dir = stack.pop();
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || shouldSkipDir(entry.name)) continue;
-      const full = join(dir, entry.name);
-      if (ARCHIVE_DIR_NAMES.has(entry.name.toLowerCase())) {
-        const md = walk(full).filter((file) => file.toLowerCase().endsWith('.md'));
-        if (md.some((file) => basename(file).toLowerCase() !== 'readme.md')) {
-          registerArchiveDir(full);
-        }
-      }
-      stack.push(full);
-    }
+// Scan the whole repository, not only docs/: plan/spec folders can sit at the
+// root or inside a package (e.g. `specs/`, `VSC-plugin-.../specs/`).
+const dirStack = [root];
+while (dirStack.length > 0) {
+  const dir = dirStack.pop();
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    continue;
   }
-}
-for (const name of ['plans', 'plan', 'specs', 'spec', 'archive']) {
-  const full = join(docsDir, name);
-  if (existsSync(full) && statSync(full).isDirectory()) archiveDirs.add(full);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || shouldSkipDir(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (ARCHIVE_DIR_NAMES.has(entry.name.toLowerCase())) {
+      const md = walk(full).filter((file) => file.toLowerCase().endsWith('.md'));
+      if (md.some((file) => basename(file).toLowerCase() !== 'readme.md')) {
+        registerArchiveDir(full);
+      }
+    }
+    dirStack.push(full);
+  }
 }
 
 // --- 5. Broken relative links in markdown ----------------------------------

@@ -32,10 +32,10 @@ The script is read-only and needs only Node. `--fail` exits 1 when any warning i
 | `root-artifacts` | build output at the repo root (`*.vsix`, `*.tgz`, `*.zip`, `*.log`, …) |
 | `root-docs` | non-conventional markdown docs at the repo root (dated research/plan notes, topic docs) |
 | `scratch-dir` | `tmp/`-style directories at the root that are not git-ignored |
-| `packaging-exclusion` | developer dirs (`.claude/`, `tmp/`, …) a VS Code extension's `.vscodeignore` does not exclude |
+| `packaging-exclusion` | developer dirs (`.claude/`, `tmp/`, …) an extension's `.vscodeignore` or a plugin's `.difyignore` does not exclude (root or package subdirectory) |
 | `docs-index` | `docs/` with several markdown files but no `docs/README.md` index |
-| `agent-doc-size` | `CLAUDE.md`/`AGENTS.md` over 800 lines |
-| `archive-note` | `plans/`/`specs/`/`archive/` folders without a README stating they are historical |
+| `agent-doc-size` | any `CLAUDE.md`/`AGENTS.md` (root or package subdirectory) over 800 lines |
+| `archive-note` | `plans/`/`specs/`/`archive/` folders anywhere in the repo without a README stating they are historical |
 | `broken-link` | broken relative links in markdown (dated files and archive folders skipped) |
 | `large-markdown` | markdown files over 1000 lines (info) |
 
