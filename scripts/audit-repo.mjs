@@ -46,7 +46,17 @@ const ROOT_DOC_ALLOW = new Set([
   'third-party-notices.md', 'code_of_conduct.md',
   'architecture.md', 'todo.md', 'roadmap.md',
 ]);
-const ROOT_INDEX_NAMES = ['README.md', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'CLAUDE.local.md'];
+// Agent instruction docs that register root documents (and are themselves
+// audited). Claude Code projects often keep the instructions at
+// `.claude/CLAUDE.md`; read it too, not only the root-level files.
+const ROOT_INDEX_NAMES = [
+  'README.md', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'CLAUDE.local.md',
+  '.claude/CLAUDE.md', '.claude/AGENTS.md',
+];
+// The directory walk skips hidden directories, but these tracked agent
+// instruction files are read by coding agents — include them explicitly so
+// size, link and stale-path checks cover them too.
+const HIDDEN_AGENT_DOCS = ['.claude/CLAUDE.md', '.claude/AGENTS.md', '.github/copilot-instructions.md'];
 const AGENT_DOC_LIMIT = 800; // lines
 const HUGE_MD_LIMIT = 1000; // lines
 // Zero-byte document-like files are almost always truncated downloads. Skip
@@ -59,6 +69,12 @@ const TOOL_PROFILE_SEGMENT = /(^_pylibs$|^_vendor$|^node_modules$|^site-packages
 // Words on a line that mark a historical / moved-path mention rather than a
 // current path reference.
 const HISTORICAL_LINE = /原位置|原路径|原目录|现位置|原处|移入|移走|已移|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除/;
+// A backticked path right after a negation is an anti-example
+// (「不要写 `evaluation/results/x.md`」), not a current path reference.
+const NEGATED_MENTION = /(?:不要|别|勿|避免|禁止|反例|错误写法|not\s+write)[^\n`]{0,12}$/i;
+// Prose about an upstream / external repository (「按作者 revision 的 `app/dailv.py` 移植：」)
+// cites another project's paths; they are not expected to exist in this repo.
+const EXTERNAL_LINE = /移植自|移植：|移植:|上游(?:仓库|项目|作者)|原仓库|原项目|外部仓库|外部项目/;
 
 const findings = [];
 function add(level, check, message, path) {
@@ -109,7 +125,34 @@ function isInArchive(relPath) {
   return relPath.split('/').some((seg) => isArchiveDirName(seg));
 }
 
+// Code references point at a line or symbol inside a file:
+// `app/detector.py:324`, `app/detector.py:324-330`, `app/detector.py#L324`,
+// `app/model_preload.py::_export_onnx`. Only the file portion is a path.
+function stripCodeRef(token) {
+  return token
+    .replace(/#L\d+(?:-L?\d+)?$/i, '')
+    .replace(/::.*$/, '')
+    .replace(/:\d+(?:[-–]\d+)?$/, '');
+}
+
+// For a tracked file, report whether the mixed endings live in the committed
+// blob (i/mixed) or only in the working copy (e.g. a line-ending checkout).
+function gitEolInfo(relPath) {
+  if (!existsSync(join(root, '.git'))) return null;
+  try {
+    const out = execFileSync('git', ['-C', root, 'ls-files', '--eol', '--', relPath], { encoding: 'utf8' });
+    const match = out.match(/^\s*(i\/\S+)\s+(w\/\S+)/m);
+    return match ? { index: match[1], worktree: match[2] } : null;
+  } catch {
+    return null;
+  }
+}
+
 const allFiles = walk(root);
+for (const relPath of HIDDEN_AGENT_DOCS) {
+  const full = join(root, relPath);
+  if (existsSync(full) && statSync(full).isFile()) allFiles.push(full);
+}
 const rootEntries = readdirSync(root, { withFileTypes: true });
 const NON_PROJECT_DIR = /^(__pycache__|__MACOSX)$/i;
 const topDirs = rootEntries
@@ -162,9 +205,9 @@ for (const entry of rootEntries) {
     // A root-level rulebook / guide that the root README or CLAUDE.md itself
     // names (e.g. 规范_命名与归档.md) is intentional: allow it as registered.
     if (rootIndexText.includes(entry.name)) {
-      add('INFO', 'root-docs', `root document is registered in README/CLAUDE.md: ${relPath} (treated as intentional)`, relPath);
+      add('INFO', 'root-docs', `root document is registered in README.md / CLAUDE.md (including .claude/CLAUDE.md): ${relPath} (treated as intentional)`, relPath);
     } else {
-      add('WARN', 'root-docs', `non-standard document at repo root: ${relPath} (move under docs/ — dated research/plans to docs/research/ — and link from the docs index, or register it in README.md)`, relPath);
+      add('WARN', 'root-docs', `non-standard document at repo root: ${relPath} (move under docs/ — dated research/plans to docs/research/ — and link from the docs index, or register it in README.md / CLAUDE.md)`, relPath);
     }
   }
 }
@@ -196,7 +239,13 @@ if (numberedDirs.length >= 2) {
 // In an extension repo a tool/scratch directory at the top level ships in the
 // VSIX unless .vscodeignore excludes it, and the packer's forbidden-path list
 // must agree. Flag any well-known developer directory that is neither.
-const DEV_DIRS = ['.claude', '.superpowers', '.playwright-cli', '.remember', '.vscode-test', 'tmp'];
+const DEV_DIRS = [
+  '.claude', '.superpowers', '.playwright-cli', '.remember', '.vscode-test', 'tmp',
+  // Python / Dify plugin developer output: `dify plugin package` honours only
+  // `.difyignore` (not `.gitignore`), so these leak into the package unless
+  // listed there too.
+  '__pycache__', '.pytest_cache', '.ruff_cache', '.mypy_cache', '.venv', 'venv',
+];
 const IGNORE_FILES = new Set(['.vscodeignore', '.difyignore']);
 function checkIgnoreFile(ignorePath) {
   const pkgDir = dirname(ignorePath);
@@ -214,7 +263,13 @@ function checkIgnoreFile(ignorePath) {
     });
   for (const dirName of DEV_DIRS) {
     const full = join(pkgDir, dirName);
-    if (!existsSync(full) || !statSync(full).isDirectory()) continue;
+    let isDir = false;
+    try {
+      isDir = existsSync(full) && statSync(full).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) continue;
     if (!isIgnoredByList(dirName)) {
       const relIgnore = rel(ignorePath);
       const relDir = rel(full) + '/';
@@ -239,14 +294,17 @@ if (existsSync(docsDir)) {
   const hasIndex = readdirSync(docsDir, { withFileTypes: true }).some(
     (entry) => entry.isFile() && /^(readme|index)\.md$/i.test(entry.name),
   );
-  const nonIndex = docsMarkdown.filter((file) => dirname(file) !== docsDir);
-  if (!hasIndex && nonIndex.length >= 2) {
-    add('WARN', 'docs-index', `docs/ has ${nonIndex.length} markdown files but no README.md / INDEX.md index`, 'docs/');
+  // Count every markdown file under docs/ recursively — top-level docs such
+  // as docs/architecture.md count too, not only files in subdirectories like
+  // docs/release-notes/.
+  if (!hasIndex && docsMarkdown.length >= 2) {
+    add('WARN', 'docs-index', `docs/ has ${docsMarkdown.length} markdown files but no README.md / INDEX.md index`, 'docs/');
   }
 }
 
 // --- 3. Oversized agent instruction docs -----------------------------------
-// Any CLAUDE.md / AGENTS.md in the repository (root or a package subdirectory).
+// Any CLAUDE.md / AGENTS.md in the repository (root, `.claude/`, or a package
+// subdirectory).
 for (const file of allFiles) {
   const name = basename(file).toLowerCase();
   if (name !== 'claude.md' && name !== 'agents.md') continue;
@@ -395,16 +453,26 @@ for (const file of markdownFiles) {
     // Backticked project-relative path mentions (`04_投稿与选刊/xxx.md`), the
     // way document workspaces usually cite files. Historical move/rename rows
     // are skipped via HISTORICAL_LINE; placeholders are skipped by syntax.
+    // Code references (`file.py:324`, `file.py::symbol`) are validated by
+    // their file portion; runtime artifacts under git-ignored dirs (caches,
+    // scratch dirs) are expected to be absent; negated anti-examples and
+    // upstream-repository references are skipped.
     if (HISTORICAL_LINE.test(line)) continue;
+    if (EXTERNAL_LINE.test(line)) continue;
     for (const match of line.matchAll(BACKTICK_RE)) {
       const token = match[1].trim();
       if (!token || /[\s…*<>{}|]/.test(token)) continue;
       if (!topDirPrefixes.some((prefix) => token.startsWith(prefix))) continue;
       if (!token.includes('/')) continue;
-      const candidates = [dirname(file), ...packageRoots].map((base) => resolve(base, token));
-      if (!candidates.some((candidate) => existsSync(candidate))) {
-        add('WARN', 'inline-path', `backticked path does not exist "${token}" in ${rel(file)}:${i + 1} (fix the path or mark the line as historical)`, rel(file));
-      }
+      const before = line.slice(Math.max(0, match.index - 32), match.index);
+      if (NEGATED_MENTION.test(before)) continue;
+      const target = stripCodeRef(token);
+      const found = [target, token].some((candidate) =>
+        [dirname(file), ...packageRoots].some((base) => existsSync(resolve(base, candidate))),
+      );
+      if (found) continue;
+      if (isGitIgnored(target)) continue;
+      add('WARN', 'inline-path', `backticked path does not exist "${token}" in ${rel(file)}:${i + 1} (fix the path or mark the line as historical)`, rel(file));
     }
   }
 }
@@ -432,7 +500,12 @@ for (const file of markdownFiles) {
   const crlf = (text.match(/\r\n/g) || []).length;
   const lf = (text.match(/\n/g) || []).length - crlf;
   if (crlf > 0 && lf > 0) {
-    add('WARN', 'mixed-line-endings', `${relPath} mixes CRLF (${crlf}) and LF (${lf}) line endings; normalize to the convention the project declares for this directory`, relPath);
+    const eol = gitEolInfo(relPath);
+    const eolDetail = eol ? ` (git index: ${eol.index}, worktree: ${eol.worktree})` : '';
+    const hint = eol && eol.index === 'i/mixed'
+      ? 'the committed blob is mixed too — normalize the whole file to one ending and re-add it'
+      : 'normalize to the convention the project declares for this directory';
+    add('WARN', 'mixed-line-endings', `${relPath} mixes CRLF (${crlf}) and LF (${lf}) line endings${eolDetail}; ${hint}`, relPath);
   }
 }
 
