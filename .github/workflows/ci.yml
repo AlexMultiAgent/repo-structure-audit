@@ -180,3 +180,65 @@ jobs:
           printf '%s\n' "$output"
           grep -q 'INFO \[scratch-dir\].*git-ignored' <<<"$output"
           node scripts/audit-repo.mjs "$repo/pkg" --fail
+
+      - name: Smoke-test document workspace optimization checks
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          ws="$workdir/ws"
+          mkdir -p "$ws/20260903推进会" "$ws/2026年总结" "$ws/20261013调研" "$ws/tmp"
+          for i in $(seq -w 1 10); do printf 'x\n' > "$ws/note-$i.md"; done
+          output="$(node scripts/audit-repo.mjs "$ws")"
+          printf '%s\n' "$output"
+          grep -q '\[directory-map\]' <<<"$output"
+          grep -q '\[root-clutter\]' <<<"$output"
+          grep -q '\[scratch-dir\].*not registered' <<<"$output"
+          {
+            printf '# Directory map\n\n'
+            printf -- '- `20260903推进会/`\n- `2026年总结/`\n- `20261013调研/`\n- `tmp/`\n'
+          } > "$ws/README.md"
+          node scripts/audit-repo.mjs "$ws" --fail
+
+      - name: Smoke-test sync conflict copies
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/docs"
+          printf '# Clean\n' > "$repo/README.md"
+          printf '# Index\n' > "$repo/docs/README.md"
+          printf 'same\n' > "$repo/docs/notes.md"
+          printf 'same\n' > "$repo/docs/notes_冲突文件_37311_20261231120000.md"
+          printf 'different\n' > "$repo/docs/report.md"
+          printf 'different copy\n' > "$repo/docs/report_冲突文件_37311_20261231120001.md"
+          printf 'x\n' > "$repo/docs/冲突文件处理说明.md"
+          printf 'x\n' > "$repo/docs/file.sync-conflict-20261231-120000-ABC.md"
+          output="$(node scripts/audit-repo.mjs "$repo")"
+          printf '%s\n' "$output"
+          grep -q 'byte-identical to notes.md' <<<"$output"
+          grep -q 'differs from report.md' <<<"$output"
+          grep -q 'file.sync-conflict-20261231-120000-ABC.md' <<<"$output"
+          if grep -q '\[sync-conflict\].*冲突文件处理说明' <<<"$output"; then
+            echo "a normal document mentioning 冲突文件 must not be flagged"
+            exit 1
+          fi
+
+      - name: Smoke-test git-ignored docs, dated folders and tracked scratch exception
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/docs/smoke/2026-09-15-ble" "$repo/知识库" "$repo/tmp_run" "$repo/app/src/main/res/drawable/_archived"
+          git -C "$repo" init -q
+          printf '知识库/\ntmp_run/\n' > "$repo/.gitignore"
+          printf '# Clean\n' > "$repo/README.md"
+          printf '# Index\n' > "$repo/docs/README.md"
+          printf 'x\n' > "$repo/tmp_run/tool.ps1"
+          printf '<shape/>\n' > "$repo/app/src/main/res/drawable/_archived/ic_old.xml"
+          git -C "$repo" add -f tmp_run/tool.ps1
+          printf -- '- [broken](missing.md)\n' > "$repo/知识库/README.md"
+          printf -- '- [old](../../../missing.md)\n' > "$repo/docs/smoke/2026-09-15-ble/README.md"
+          output="$(node scripts/audit-repo.mjs "$repo")"
+          printf '%s\n' "$output"
+          grep -q 'INFO \[scratch-dir\].*git-ignored.*tmp_run' <<<"$output"
+          node scripts/audit-repo.mjs "$repo" --fail

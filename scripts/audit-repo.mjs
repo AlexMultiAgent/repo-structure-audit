@@ -8,6 +8,7 @@
 // (_待清理_YYYYMMDD, _archive_YYYYMMDD) and a root README as the directory map.
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
@@ -18,16 +19,28 @@ const root = resolve(rootArg ?? process.cwd());
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', 'out', '.vscode-test', 'build']);
 const ARTIFACT_FILE = /\.(vsix|difypkg|tgz|tar\.gz|zip|log|bak|orig)$/i;
-const SCRATCH_DIR = /^tmp(?:[-.]|$)/;
+const SCRATCH_DIR = /^(?:_?tmp|temp|scratch)(?:[-_.]|$)|_tmp$|^(?:临时|暂存)/i;
 // Dated snapshot names: `2026-12-30-topic.md`, `topic-2026-12-30.md`,
 // `topic_2026-12-30.md`, and the Chinese-style `_YYYYMMDD` suffix / `YYYYMMDD_`
 // prefix used by research reports (`分析_20260819.md`, `20261020_report.md`).
 const DATED_PREFIX = /^(?:\d{4}-\d{2}-\d{2}|\d{8})/;
-const DATED_SUFFIX = /[-_](?:\d{4}-\d{2}(?:-\d{2})?|\d{8})$/;
+const DATED_SUFFIX = /[-_\s](?:\d{4}-\d{2}(?:-\d{2})?|\d{8})$/;
 const isDatedFile = (file) => {
   const stem = basename(file).replace(/\.md$/i, '');
   return DATED_PREFIX.test(stem) || DATED_SUFFIX.test(stem);
 };
+// Cloud-drive sync conflict copies: Baidu `<name>_冲突文件_<user>_<timestamp>.<ext>`
+// and Syncthing `*.sync-conflict-YYYYMMDD-HHMMSS-…`. Bare `(1)` / `（2）` suffixes are
+// NOT matched — they are also legitimate names (`…（模板）（2）.xlsx`, `… (20261201).wps`).
+// The patterns are anchored so a normal document whose title mentions 冲突文件 is not flagged.
+const SYNC_CONFLICT = /_冲突文件_[^/]+_\d{14}\.[^.]+$|\.sync-conflict-\d{8}-\d{6}[\w-]*\.[^.]+$/i;
+const syncConflictOriginal = (name) => {
+  const original = name
+    .replace(/_?冲突文件_.*?(\.[^.]+)$/, '$1')
+    .replace(/\.sync-conflict-\d[\w-]*(\.[^.]+)$/, '$1');
+  return original !== name && !original.startsWith('.') ? original : null;
+};
+const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 // Third-party / evidence snapshot trees: links inside upstream excerpts are
 // archival and not this repo's to fix.
 const VENDORED_SEGMENT = /^(vendor|vendored|third[-_]?party|thirdparty|license-evidence|evidence|snapshots?)$/i;
@@ -71,7 +84,7 @@ const EMPTY_DOC_EXT = new Set([
 const TOOL_PROFILE_SEGMENT = /(^_pylibs$|^_vendor$|^node_modules$|^site-packages$|^vendor$|profile)/i;
 // Words on a line that mark a historical / moved-path mention rather than a
 // current path reference (Chinese and English prose).
-const HISTORICAL_LINE = /原位置|原路径|原目录|原引用|原文件|原链接|原地址|现位置|现权威|现位于|原处|移入|移走|已移|移至|迁移|迁至|已迁至|迁出|迁入|搬至|搬入|并入|已并入|合并至|合并入|归档至|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除|已删|已移除|文件不存在|路径不存在|已不存在|不在树里|不在本仓库|不在仓库|未入库|未提交|\b(?:previously|formerly|used to|was moved|were moved|moved from|moved to|renamed|historical|matched|resolved to|would resolve|did not exist|does not exist|never existed|nonexistent|no such file|no longer exists?|no longer present|removed from|has been removed|has been deleted|was deleted|were deleted|deleted in|not in this repo|never committed|instead of)\b/i;
+const HISTORICAL_LINE = /原位置|原路径|原目录|原引用|原文件|原链接|原地址|现位置|现权威|现位于|原处|移入|移走|已移|移至|迁移|迁至|已迁至|迁为|已迁为|迁出|迁入|搬至|搬入|并入|已并入|合并至|合并入|归档至|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除|已删|已移除|前身|文件不存在|路径不存在|已不存在|不在树里|不在本仓库|不在仓库|未入库|未提交|\b(?:previously|formerly|used to|was moved|were moved|moved from|moved to|renamed|historical|matched|resolved to|would resolve|did not exist|does not exist|never existed|nonexistent|no such file|no longer exists?|no longer present|removed from|has been removed|has been deleted|was deleted|were deleted|deleted in|not in this repo|never committed|instead of)\b/i;
 // Placeholder segments in template paths (`docs/oem-rom-survival-results-YYYY-MM-DD.md`,
 // `docs/assets/terminology-NNN-<date>.docx`) are not literal paths.
 const PLACEHOLDER_SEGMENT = /\b(?:YYYY|YY|MM|DD|NN+|XX+)\b/;
@@ -158,7 +171,10 @@ function isInGitRepo() {
 function isGitIgnored(relPath) {
   if (!isInGitRepo()) return false;
   try {
-    execFileSync('git', ['-C', root, 'check-ignore', '-q', relPath], { stdio: 'ignore' });
+    // `--no-index` makes check-ignore consult the ignore rules even when a
+    // tracked file lives inside an otherwise ignored scratch dir (e.g. Yila's
+    // tracked tmp_run/_run_one.ps1 with `tmp_run/` in .gitignore).
+    execFileSync('git', ['-C', root, 'check-ignore', '-q', '--no-index', '--', relPath], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -190,7 +206,19 @@ function stripCodeRef(token) {
     .replace(/::.*$/, '')
     .replace(/:\d+(?:[,/]\d+)+$/, '')
     .replace(/:\d+(?:[-–]\d+)?$/, '')
-    .replace(/:[A-Za-z_$][\w$]*$/, '');
+    .replace(/:[0-9XY]+(?:[-–][0-9XY]+)?$/i, '')
+    .replace(/:[A-Za-z_$][\w$]*(?:\(\))?$/, '');
+}
+// `ChatActivityHeaderController` / `ModelReadinessCoordinator.refresh` are
+// class / member mentions in prose; they resolve to the matching source file.
+const CODE_SYMBOL_EXTS = ['.kt', '.java', '.py', '.ts', '.tsx', '.js', '.jsx', '.go', '.rs', '.cs', '.cpp', '.h'];
+function codeRefVariants(candidate) {
+  const stem = candidate.replace(/\.[A-Za-z_$][\w$]*$/, '');
+  return [
+    candidate,
+    ...CODE_SYMBOL_EXTS.map((ext) => `${candidate}${ext}`),
+    ...CODE_SYMBOL_EXTS.map((ext) => `${stem}${ext}`),
+  ];
 }
 
 // For a tracked file, report whether the mixed endings live in the committed
@@ -255,6 +283,10 @@ for (const entry of rootEntries) {
   if (entry.isDirectory() && SCRATCH_DIR.test(entry.name)) {
     if (isGitIgnored(relPath)) {
       add('INFO', 'scratch-dir', `scratch directory at repo root (git-ignored): ${relPath}/`, relPath);
+    } else if (!isInGitRepo() && rootReadmeText.includes(entry.name)) {
+      add('INFO', 'scratch-dir', `scratch directory at repo root (registered in README.md): ${relPath}/`, relPath);
+    } else if (!isInGitRepo()) {
+      add('WARN', 'scratch-dir', `scratch directory at repo root is not registered: ${relPath}/ (non-git workspace: register it in README.md, or move it into a dated quarantine dir)`, relPath);
     } else {
       add('WARN', 'scratch-dir', `scratch directory at repo root is not git-ignored: ${relPath}/`, relPath);
     }
@@ -265,7 +297,7 @@ for (const entry of rootEntries) {
     if (rootIndexText.includes(entry.name)) {
       add('INFO', 'root-docs', `root document is registered in README.md / CLAUDE.md (including .claude/CLAUDE.md): ${relPath} (treated as intentional)`, relPath);
     } else {
-      add('WARN', 'root-docs', `non-standard document at repo root: ${relPath} (move under docs/ — dated research/plans to docs/research/ — and link from the docs index, or register it in README.md / CLAUDE.md)`, relPath);
+      add('WARN', 'root-docs', `non-standard document at repo root: ${relPath} (register it in README.md / CLAUDE.md, or move it under docs/ — dated research/plans to docs/research/ — and link from the docs index)`, relPath);
     }
   }
 }
@@ -290,6 +322,29 @@ if (numberedDirs.length >= 2) {
         add('WARN', 'unregistered-dir', `top-level directory is not mentioned in README.md: ${name}/ (add it to the directory map)`, `${name}/`);
       }
     }
+  }
+}
+
+// --- 1a-2. Directory map ---------------------------------------------------
+// A document workspace needs a root README.md (or CLAUDE.md/AGENTS.md) that
+// lists every top-level folder; a flat bag of dated folders without one is
+// not navigable. Non-git workspaces with several top-level folders get a WARN.
+if (topDirs.length >= 3 && rootIndexText.trim() === '') {
+  add(
+    isInGitRepo() ? 'INFO' : 'WARN',
+    'directory-map',
+    `workspace has ${topDirs.length} top-level folders but no root README.md / CLAUDE.md directory map; add README.md listing each folder (what goes in / what does not)`,
+    '.',
+  );
+}
+
+// --- 1a-3. Loose files at the root of a document workspace ------------------
+// A non-git document workspace that keeps a dozen drafts loose at the root
+// should group them into stage folders; reported as INFO for the layout pass.
+if (!isInGitRepo()) {
+  const loose = rootEntries.filter((entry) => entry.isFile() && !entry.name.startsWith('.')).length;
+  if (loose >= 10) {
+    add('INFO', 'root-clutter', `${loose} loose files at the root of a non-git document workspace; consider grouping them into stage folders (see the structure optimization pass)`, '.');
   }
 }
 
@@ -418,6 +473,15 @@ function registerArchiveDir(full) {
   }
   add('WARN', 'archive-note', `archive directory has no README.md stating it is historical and how to restore it: ${rel(full)}/`, rel(full));
 }
+// Android resource directories may not hold a README.md (aapt2 rejects
+// non-resource files), so an `_archived/` folder under res/ is exempt from
+// the archive-note requirement.
+const ANDROID_RES_TYPE_DIR = /^(?:drawable|layout|values|mipmap|raw|xml|anim|animator|color|font|menu|navigation|transition|interpolator)(?:[-.].*)?$/i;
+function isAndroidResourceDir(full) {
+  const segments = rel(full).split('/');
+  const resIndex = segments.indexOf('res');
+  return resIndex !== -1 && resIndex + 1 < segments.length && ANDROID_RES_TYPE_DIR.test(segments[resIndex + 1]);
+}
 // Scan the whole repository, not only docs/: plan/spec folders can sit at the
 // root or inside a package (e.g. `specs/`, `VSC-plugin-.../specs/`).
 const dirStack = [root];
@@ -435,7 +499,7 @@ while (dirStack.length > 0) {
     if (isArchiveDirName(entry.name)) {
       const md = walk(full).filter((file) => file.toLowerCase().endsWith('.md'));
       const isQuarantine = QUARANTINE_DIR.test(entry.name);
-      if (isQuarantine || md.some((file) => basename(file).toLowerCase() !== 'readme.md')) {
+      if ((isQuarantine || md.some((file) => basename(file).toLowerCase() !== 'readme.md')) && !isAndroidResourceDir(full)) {
         registerArchiveDir(full);
       }
     }
@@ -471,16 +535,54 @@ for (const file of allFiles) {
   }
 }
 
+// --- 4c. Cloud-drive sync conflict copies ----------------------------------
+// Sync tools leave `_冲突文件_<user>_<ts>` / ` (1)` / `*.sync-conflict-*` copies
+// next to the original. Byte-identical copies can go to a quarantine dir
+// directly; differing copies need a manual comparison.
+for (const file of allFiles) {
+  const relPath = rel(file);
+  if (isInArchive(relPath)) continue;
+  const name = basename(file);
+  if (!SYNC_CONFLICT.test(name)) continue;
+  const original = syncConflictOriginal(name);
+  let detail = 'no original name could be derived — compare manually before removing';
+  if (original) {
+    const origPath = join(dirname(file), original);
+    if (!existsSync(origPath)) {
+      detail = `original ${original} is not in the same directory — compare manually before removing`;
+    } else {
+      const same = statSync(origPath).size === statSync(file).size && sha256Of(origPath) === sha256Of(file);
+      detail = same
+        ? `byte-identical to ${original} (same sha256) — safe to move to a dated quarantine dir`
+        : `differs from ${original} — compare both manually before removing`;
+    }
+  }
+  add('WARN', 'sync-conflict', `sync conflict copy: ${relPath} (${detail})`, relPath);
+}
+
 // --- 5. Broken relative links in markdown ----------------------------------
 const LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
 const REF_DEF_RE = /^\s*\[[^\]]+\]:\s*(\S+)/;
 const SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const BACKTICK_RE = /`([^`\n]+)`/g;
 
+// Dated snapshot folders (`docs/smoke/2026-09-15-ble-fix-verify/`) hold
+// historical records kept byte-for-byte, like dated files.
+const isDatedDirPath = (relPath) => relPath
+  .split('/')
+  .slice(0, -1)
+  .some((seg) => /^(?:\d{4}-\d{2}-\d{2}|\d{8})(?:[-_.]|$)/.test(seg));
+
 const markdownFiles = allFiles.filter((file) => {
+  const relPath = rel(file);
   if (!file.toLowerCase().endsWith('.md')) return false;
-  if (isDatedFile(file)) return false;
-  if (isVendoredPath(rel(file))) return false;
+  // Append-only release history: paths describe past releases, not the current layout.
+  if (basename(file).toLowerCase() === 'changelog.md') return false;
+  if (isDatedFile(file) || isDatedDirPath(relPath)) return false;
+  if (isVendoredPath(relPath)) return false;
+  // A git-ignored docs tree (vendored checkout, local knowledge base,
+  // CCRC material) is not part of the repository; its links are not ours.
+  if (isGitIgnored(relPath)) return false;
   for (const archiveDir of archiveDirs) {
     if (file.startsWith(archiveDir + '\\') || file.startsWith(archiveDir + '/')) return false;
   }
@@ -536,8 +638,10 @@ for (const file of markdownFiles) {
       } catch {
         // keep raw
       }
+      const linkPath = stripCodeRef(decoded);
       const target = resolve(dirname(file), decoded);
-      if (!existsSync(target)) {
+      const targetNoLine = resolve(dirname(file), linkPath);
+      if (!existsSync(target) && !existsSync(targetNoLine)) {
         add('WARN', 'broken-link', `broken relative link "${raw}" in ${rel(file)}:${i + 1}`, rel(file));
       }
     }
@@ -561,7 +665,9 @@ for (const file of markdownFiles) {
       if (NEGATED_MENTION.test(before)) continue;
       const target = stripCodeRef(token);
       const found = [target, token].some((candidate) =>
-        [dirname(file), ...packageRoots].some((base) => existsSync(resolve(base, candidate))),
+        codeRefVariants(candidate).some((variant) =>
+          [dirname(file), ...packageRoots].some((base) => existsSync(resolve(base, variant))),
+        ),
       );
       if (found) continue;
       if (isGitIgnored(target)) continue;
