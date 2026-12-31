@@ -43,14 +43,25 @@ jobs:
           mkdir -p "$repo/specs" "$repo/pkg/.claude"
           printf '# Old\n' > "$repo/specs/2026-01-01-old.md"
           : > "$repo/pkg/.difyignore"
+          : > "$repo/stale.difypkg"
           if node scripts/audit-repo.mjs "$repo" --fail; then
-            echo "expected --fail to exit non-zero for an unmarked archive and an unexcluded tool dir"
+            echo "expected --fail to exit non-zero for an unmarked archive, an unexcluded tool dir and a root package"
             exit 1
           fi
           output="$(node scripts/audit-repo.mjs "$repo")"
           printf '%s\n' "$output"
           grep -q '\[archive-note\]' <<<"$output"
           grep -q '\[packaging-exclusion\]' <<<"$output"
+          grep -q '\[root-artifacts\]' <<<"$output"
+
+      - name: Smoke-test normalized ignore patterns
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/.claude" "$repo/__pycache__"
+          printf '# Ignore\n**/.claude/\n**/__pycache__/**\n' > "$repo/.difyignore"
+          node scripts/audit-repo.mjs "$repo" --fail
 
       - name: Smoke-test conventional docs and external-repo citations
         run: |
