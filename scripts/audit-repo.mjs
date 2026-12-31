@@ -17,7 +17,7 @@ const rootArg = args.find((arg) => !arg.startsWith('--'));
 const root = resolve(rootArg ?? process.cwd());
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', 'out', '.vscode-test', 'build']);
-const ARTIFACT_FILE = /\.(vsix|tgz|tar\.gz|zip|log|bak|orig)$/i;
+const ARTIFACT_FILE = /\.(vsix|difypkg|tgz|tar\.gz|zip|log|bak|orig)$/i;
 const SCRATCH_DIR = /^tmp(?:[-.]|$)/;
 const DATED_PREFIX = /^\d{4}-\d{2}-\d{2}/;
 const DATED_SUFFIX = /-\d{4}-\d{2}(?:-\d{2})?$/;
@@ -43,7 +43,7 @@ const isArchiveDirName = (name) => ARCHIVE_DIR_NAMES.has(name.toLowerCase()) || 
 const ROOT_DOC_ALLOW = new Set([
   'readme.md', 'claude.md', 'claude.local.md', 'agents.md', 'gemini.md', 'contributing.md',
   'changelog.md', 'license.md', 'security.md', 'support.md', 'privacy.md', 'notice.md',
-  'third-party-notices.md', 'code_of_conduct.md',
+  'third-party-notices.md', 'code_of_conduct.md', 'governance.md',
   'architecture.md', 'todo.md', 'roadmap.md',
 ]);
 // Agent instruction docs that register root documents (and are themselves
@@ -267,7 +267,7 @@ const DEV_DIRS = [
   // Python / Dify plugin developer output: `dify plugin package` honours only
   // `.difyignore` (not `.gitignore`), so these leak into the package unless
   // listed there too.
-  '__pycache__', '.pytest_cache', '.ruff_cache', '.mypy_cache', '.venv', 'venv',
+  '__pycache__', '.pytest_cache', '.ruff_cache', '.mypy_cache', '.venv', 'venv', 'htmlcov',
 ];
 const IGNORE_FILES = new Set(['.vscodeignore', '.difyignore']);
 function checkIgnoreFile(ignorePath) {
@@ -276,13 +276,20 @@ function checkIgnoreFile(ignorePath) {
   const ignoreLines = readFileSync(ignorePath, 'utf8')
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('#'));
+    .filter((line) => line.length > 0 && !line.startsWith('#') && !line.startsWith('!'))
+    .map((line) =>
+      line
+        .replace(/^\.\//, '')
+        .replace(/^\//, '')
+        .replace(/^\*\*\//, '')
+        .replace(/\/\*\*$/, '')
+        .replace(/\/$/, ''),
+    );
   const isIgnoredByList = (dirName) =>
-    ignoreLines.some((line) => {
-      const trimmed = line.replace(/\/\*\*$/, '').replace(/\/$/, '');
-      if (trimmed === dirName) return true;
-      if (trimmed.endsWith('*') && dirName.startsWith(trimmed.slice(0, -1))) return true;
-      return trimmed.startsWith(`${dirName}/`);
+    ignoreLines.some((pattern) => {
+      if (pattern === dirName) return true;
+      if (pattern.endsWith('*') && dirName.startsWith(pattern.slice(0, -1))) return true;
+      return pattern.startsWith(`${dirName}/`);
     });
   for (const dirName of DEV_DIRS) {
     const full = join(pkgDir, dirName);

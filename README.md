@@ -51,12 +51,12 @@ The script is read-only and needs only Node. `--fail` exits 1 when any warning i
 
 | Check | What it flags |
 | --- | --- |
-| `root-artifacts` | build output at the repo root (`*.vsix`, `*.tgz`, `*.zip`, `*.log`, …) |
-| `root-docs` | non-conventional markdown docs at the repo root that are not registered in the root README/CLAUDE.md (or `.claude/CLAUDE.md` / `.claude/AGENTS.md`); registered rulebooks are INFO (standard GitHub community files such as `SUPPORT.md` are allowed) |
+| `root-artifacts` | build output at the repo root (`*.vsix`, `*.difypkg`, `*.tgz`, `*.zip`, `*.log`, …) |
+| `root-docs` | non-conventional markdown docs at the repo root that are not registered in the root README/CLAUDE.md (or `.claude/CLAUDE.md` / `.claude/AGENTS.md`); registered rulebooks are INFO (standard GitHub community files such as `SUPPORT.md`, `GOVERNANCE.md` are allowed) |
 | `scratch-dir` | `tmp/`-style directories at the root that are not git-ignored |
 | `numbered-dir-gap` | numbered top-level folders (`01_…`, `02_…`) with a missing number (document workspaces) |
 | `unregistered-dir` | top-level folders not mentioned in the root README map (document workspaces) |
-| `packaging-exclusion` | developer dirs (`.claude/`, `tmp/`, `.pytest_cache/`, `.ruff_cache/`, `__pycache__/`, `.venv/`, …) an extension's `.vscodeignore` or a plugin's `.difyignore` does not exclude (root or package subdirectory) |
+| `packaging-exclusion` | developer dirs (`.claude/`, `tmp/`, `.pytest_cache/`, `.ruff_cache/`, `__pycache__/`, `.venv/`, `htmlcov/`, …) an extension's `.vscodeignore` or a plugin's `.difyignore` does not exclude (root or package subdirectory) |
 | `docs-index` | `docs/` with several markdown files (counted recursively) but no `docs/README.md` index |
 | `agent-doc-size` | any `CLAUDE.md`/`AGENTS.md` (root, `.claude/`, or package subdirectory) over 800 lines |
 | `archive-note` | `plans/`/`specs/`/`archive/` and dated quarantine folders (`_待清理_YYYYMMDD/`, `_archive_*`) without a README stating provenance and how to restore |
