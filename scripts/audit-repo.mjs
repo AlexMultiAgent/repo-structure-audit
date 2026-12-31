@@ -4,8 +4,9 @@
 // Prints findings and exits 0. With --fail, exits 1 when any WARN is reported.
 //
 // Works for code repositories and for document / research workspaces that use
-// numbered top-level folders (01_…, 02_…), dated quarantine folders
-// (_待清理_YYYYMMDD, _archive_YYYYMMDD) and a root README as the directory map.
+// numbered top-level folders (01_…, 02_…) or date-named folders (20260903推进会),
+// dated quarantine folders (_待清理_YYYYMMDD, _archive_2026-12-31) and a root
+// README as the directory map.
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,8 +24,11 @@ const SCRATCH_DIR = /^(?:_?tmp|temp|scratch)(?:[-_.]|$)|_tmp$|^(?:临时|暂存)
 // Dated snapshot names: `2026-12-30-topic.md`, `topic-2026-12-30.md`,
 // `topic_2026-12-30.md`, and the Chinese-style `_YYYYMMDD` suffix / `YYYYMMDD_`
 // prefix used by research reports (`分析_20260819.md`, `20261020_report.md`).
-const DATED_PREFIX = /^(?:\d{4}-\d{2}-\d{2}|\d{8})/;
-const DATED_SUFFIX = /[-_\s](?:\d{4}-\d{2}(?:-\d{2})?|\d{8})$/;
+// The date must be glued to the title. A whitespace-separated date
+// (`修订说明 20261218.md`, `20261218 修订说明.md`) is how a current office
+// draft is named, not a snapshot marker, so such files stay audited.
+const DATED_PREFIX = /^(?:\d{4}-\d{2}-\d{2}|\d{8})(?!\s)/;
+const DATED_SUFFIX = /[-_](?:\d{4}-\d{2}(?:-\d{2})?|\d{8})$/;
 const isDatedFile = (file) => {
   const stem = basename(file).replace(/\.md$/i, '');
   return DATED_PREFIX.test(stem) || DATED_SUFFIX.test(stem);
@@ -283,10 +287,10 @@ for (const entry of rootEntries) {
   if (entry.isDirectory() && SCRATCH_DIR.test(entry.name)) {
     if (isGitIgnored(relPath)) {
       add('INFO', 'scratch-dir', `scratch directory at repo root (git-ignored): ${relPath}/`, relPath);
-    } else if (!isInGitRepo() && rootReadmeText.includes(entry.name)) {
-      add('INFO', 'scratch-dir', `scratch directory at repo root (registered in README.md): ${relPath}/`, relPath);
+    } else if (!isInGitRepo() && rootIndexText.includes(entry.name)) {
+      add('INFO', 'scratch-dir', `scratch directory at repo root (registered in README.md / CLAUDE.md): ${relPath}/`, relPath);
     } else if (!isInGitRepo()) {
-      add('WARN', 'scratch-dir', `scratch directory at repo root is not registered: ${relPath}/ (non-git workspace: register it in README.md, or move it into a dated quarantine dir)`, relPath);
+      add('WARN', 'scratch-dir', `scratch directory at repo root is not registered: ${relPath}/ (non-git workspace: register it in README.md / CLAUDE.md, or move it into a dated quarantine dir)`, relPath);
     } else {
       add('WARN', 'scratch-dir', `scratch directory at repo root is not git-ignored: ${relPath}/`, relPath);
     }
@@ -306,6 +310,14 @@ for (const entry of rootEntries) {
 // Workspaces with numbered top-level folders (01_…, 02_…) use the root README
 // as the directory map. Check numbering is contiguous and every top-level
 // folder is registered in it.
+// Every top-level folder of a document workspace belongs in the root README map.
+function reportUnregisteredDirs() {
+  for (const name of topDirs) {
+    if (!rootReadmeText.includes(name)) {
+      add('WARN', 'unregistered-dir', `top-level directory is not mentioned in README.md: ${name}/ (add it to the directory map)`, `${name}/`);
+    }
+  }
+}
 const numberedDirs = topDirs.filter((name) => /^\d{2}[_.-]/.test(name));
 if (numberedDirs.length >= 2) {
   const numbers = numberedDirs.map((name) => Number.parseInt(name.slice(0, 2), 10)).sort((a, b) => a - b);
@@ -316,22 +328,29 @@ if (numberedDirs.length >= 2) {
   if (missing.length > 0) {
     add('WARN', 'numbered-dir-gap', `numbered top-level directories are not contiguous; missing: ${missing.join(', ')} (register or renumber, then update README and 规范)`, '.');
   }
-  if (rootReadmeText) {
-    for (const name of topDirs) {
-      if (!rootReadmeText.includes(name)) {
-        add('WARN', 'unregistered-dir', `top-level directory is not mentioned in README.md: ${name}/ (add it to the directory map)`, `${name}/`);
-      }
-    }
-  }
+  if (rootReadmeText) reportUnregisteredDirs();
+}
+
+// A non-numbered document workspace — no git, top-level folders named by date or
+// topic, office / PDF documents inside — is navigated through its root README in
+// the same way. Once the README names a top-level folder it works as the
+// directory map, and every top-level folder has to be in it. A non-git code
+// snapshot (no office documents) is not a document workspace and stays quiet.
+const OFFICE_DOC_EXT = /\.(docx?|xlsx?|pptx?|pdf|wps)$/i;
+const hasOfficeDocs = allFiles.some((file) => OFFICE_DOC_EXT.test(basename(file)));
+if (!isInGitRepo() && numberedDirs.length < 2 && rootReadmeText && hasOfficeDocs) {
+  if (topDirs.some((name) => rootReadmeText.includes(name))) reportUnregisteredDirs();
 }
 
 // --- 1a-2. Directory map ---------------------------------------------------
 // A document workspace needs a root README.md (or CLAUDE.md/AGENTS.md) that
 // lists every top-level folder; a flat bag of dated folders without one is
 // not navigable. Non-git workspaces with several top-level folders get a WARN.
-if (topDirs.length >= 3 && rootIndexText.trim() === '') {
+// Two or more numbered top-level folders mark a document workspace even inside
+// a git repository, where a missing README is then a real gap and not a hint.
+if ((topDirs.length >= 3 || numberedDirs.length >= 2) && rootIndexText.trim() === '') {
   add(
-    isInGitRepo() ? 'INFO' : 'WARN',
+    !isInGitRepo() || numberedDirs.length >= 2 ? 'WARN' : 'INFO',
     'directory-map',
     `workspace has ${topDirs.length} top-level folders but no root README.md / CLAUDE.md directory map; add README.md listing each folder (what goes in / what does not)`,
     '.',
@@ -342,7 +361,11 @@ if (topDirs.length >= 3 && rootIndexText.trim() === '') {
 // A non-git document workspace that keeps a dozen drafts loose at the root
 // should group them into stage folders; reported as INFO for the layout pass.
 if (!isInGitRepo()) {
-  const loose = rootEntries.filter((entry) => entry.isFile() && !entry.name.startsWith('.')).length;
+  // The directory map itself (README.md, CLAUDE.md, …) is not a loose document.
+  const rootIndexBasenames = new Set(ROOT_INDEX_NAMES.map((name) => basename(name).toLowerCase()));
+  const loose = rootEntries.filter(
+    (entry) => entry.isFile() && !entry.name.startsWith('.') && !rootIndexBasenames.has(entry.name.toLowerCase()),
+  ).length;
   if (loose >= 10) {
     add('INFO', 'root-clutter', `${loose} loose files at the root of a non-git document workspace; consider grouping them into stage folders (see the structure optimization pass)`, '.');
   }
@@ -493,6 +516,13 @@ while (dirStack.length > 0) {
   } catch {
     continue;
   }
+  // An empty directory outside scratch / hidden / build trees is usually what
+  // a move left behind. Inside a git repository, an empty directory in a
+  // git-ignored tree (model caches, build output) is tool-managed local output.
+  if (dir !== root && entries.length === 0 && !isGitIgnored(rel(dir))) {
+    const relDir = rel(dir) + '/';
+    add('INFO', 'empty-dir', `empty directory: ${relDir} (left over after its contents were moved? remove it, or document why it is kept)`, relDir);
+  }
   for (const entry of entries) {
     if (!entry.isDirectory() || shouldSkipDir(entry.name)) continue;
     const full = join(dir, entry.name);
@@ -536,9 +566,9 @@ for (const file of allFiles) {
 }
 
 // --- 4c. Cloud-drive sync conflict copies ----------------------------------
-// Sync tools leave `_冲突文件_<user>_<ts>` / ` (1)` / `*.sync-conflict-*` copies
-// next to the original. Byte-identical copies can go to a quarantine dir
-// directly; differing copies need a manual comparison.
+// Sync tools leave `_冲突文件_<user>_<ts>` / `*.sync-conflict-*` copies next to
+// the original. Byte-identical copies can go to a quarantine dir directly;
+// differing copies need a manual comparison.
 for (const file of allFiles) {
   const relPath = rel(file);
   if (isInArchive(relPath)) continue;
@@ -560,11 +590,42 @@ for (const file of allFiles) {
   add('WARN', 'sync-conflict', `sync conflict copy: ${relPath} (${detail})`, relPath);
 }
 
+// --- 4d. Lock files and backup leftovers -----------------------------------
+// Office applications write owner files while a document is open: Word, Excel
+// and PowerPoint `~$name.ext`, LibreOffice `.~lock.name#`, Word recovery
+// temporaries `~WRL1234.tmp` / `~DF1234.tmp`. They linger after a crash and are
+// meaningless once the document is closed — but may be live during an audit, so
+// they are reported as INFO. Editor and merge leftovers (`name.bak`, `name.orig`,
+// `.swp`, `.wbk`, Emacs `name~`) are a WARN; at the repository root `.bak` and
+// `.orig` are already reported by root-artifacts.
+const LOCK_FILE = /^~\$|^\.~lock\..*#$|^~(?:WRL|DF)\d+\.tmp$/i;
+const BACKUP_FILE = /\.(bak|orig|swp|wbk)$|~$/i;
+for (const file of allFiles) {
+  const relPath = rel(file);
+  if (isInArchive(relPath) || isVendoredPath(relPath)) continue;
+  const name = basename(file);
+  const isLock = LOCK_FILE.test(name);
+  const isRootArtifact = dirname(file) === root && ARTIFACT_FILE.test(name);
+  const isBackup = !isLock && !isRootArtifact && BACKUP_FILE.test(name);
+  if (!isLock && !isBackup) continue;
+  if (relPath.split('/').some((seg) => TOOL_PROFILE_SEGMENT.test(seg))) continue;
+  // A git-ignored file is expected developer output.
+  if (isGitIgnored(relPath)) continue;
+  if (isLock) {
+    add('INFO', 'lock-file', `office lock file: ${relPath} (left over after a crash, or the document is open right now — verify it is closed before removing it)`, relPath);
+  } else {
+    add('WARN', 'backup-file', `backup or editor leftover outside a quarantine dir: ${relPath} (move it to a dated cleanup dir or delete it)`, relPath);
+  }
+}
+
 // --- 5. Broken relative links in markdown ----------------------------------
 const LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
 const REF_DEF_RE = /^\s*\[[^\]]+\]:\s*(\S+)/;
 const SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const BACKTICK_RE = /`([^`\n]+)`/g;
+// A backticked token that contains whitespace stands for one path only when it
+// ends in a file extension (`…/v2 报告 20261218.docx`) or a folder slash.
+const PATH_LIKE_END = /\.[A-Za-z0-9]{1,8}$/;
 
 // Dated snapshot folders (`docs/smoke/2026-09-15-ble-fix-verify/`) hold
 // historical records kept byte-for-byte, like dated files.
@@ -656,15 +717,31 @@ for (const file of markdownFiles) {
     if (EXTERNAL_LINE.test(line) || citesExternalRepo(line)) continue;
     for (const match of line.matchAll(BACKTICK_RE)) {
       const token = match[1].trim();
-      if (!token || /[\s…*<>{}|]/.test(token)) continue;
+      if (!token || /[…*<>{}|]/.test(token)) continue;
       if (token.includes('...')) continue; // elided path (`docs/superpowers/.../x.md`)
       if (PLACEHOLDER_SEGMENT.test(token)) continue; // template path (`...-YYYY-MM-DD.md`)
-      if (!topDirPrefixes.some((prefix) => token.startsWith(prefix))) continue;
-      if (!token.includes('/')) continue;
+      // A backslash is a path separator only in a Windows path; next to regex
+      // metacharacters it marks a pattern (`01_材料/\d+\.docx`).
+      const hasBackslash = token.includes('\\');
+      if (hasBackslash && /[+?^$[\]]/.test(token)) continue;
+      // Whitespace belongs to a token only as part of a file or folder name
+      // (`03_阶段工作报告/v2 报告 20261218.docx`, common in Chinese office
+      // documents), and only when the whole token is that one path. Prose
+      // around a path — two paths in one token, a command after it
+      // (`01_材料/build.sh 打包`) — is not a path.
+      if (/\s/.test(token)) {
+        const strippedToken = stripCodeRef(token);
+        if (!PATH_LIKE_END.test(strippedToken) && !/\/$/.test(strippedToken)) continue;
+        const firstSeparator = token.search(/[/\\]/);
+        if (topDirPrefixes.some((prefix) => token.indexOf(prefix, firstSeparator + 1) !== -1)) continue;
+      }
+      const normalized = hasBackslash ? token.replace(/\\/g, '/') : token;
+      if (!topDirPrefixes.some((prefix) => normalized.startsWith(prefix))) continue;
+      if (!normalized.includes('/')) continue;
       const before = line.slice(Math.max(0, match.index - 32), match.index);
       if (NEGATED_MENTION.test(before)) continue;
-      const target = stripCodeRef(token);
-      const found = [target, token].some((candidate) =>
+      const target = stripCodeRef(normalized);
+      const found = [target, normalized].some((candidate) =>
         codeRefVariants(candidate).some((variant) =>
           [dirname(file), ...packageRoots].some((base) => existsSync(resolve(base, variant))),
         ),
