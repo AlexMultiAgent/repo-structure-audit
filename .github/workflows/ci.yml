@@ -191,13 +191,155 @@ jobs:
           output="$(node scripts/audit-repo.mjs "$ws")"
           printf '%s\n' "$output"
           grep -q '\[directory-map\]' <<<"$output"
-          grep -q '\[root-clutter\]' <<<"$output"
+          grep -q '\[root-clutter\] 10 loose files' <<<"$output"
           grep -q '\[scratch-dir\].*not registered' <<<"$output"
+          # Structure optimization pass: group the loose notes into a numbered
+          # stage folder and write the directory map.
+          mkdir "$ws/01_材料"
+          mv "$ws"/note-*.md "$ws/01_材料/"
           {
             printf '# Directory map\n\n'
-            printf -- '- `20260903推进会/`\n- `2026年总结/`\n- `20261013调研/`\n- `tmp/`\n'
+            printf -- '- `01_材料/`\n- `20260903推进会/`\n- `2026年总结/`\n- `20261013调研/`\n- `tmp/`\n'
           } > "$ws/README.md"
+          output="$(node scripts/audit-repo.mjs "$ws")"
+          printf '%s\n' "$output"
+          grep -q '\[scratch-dir\].*registered in README.md' <<<"$output"
           node scripts/audit-repo.mjs "$ws" --fail
+
+      - name: Smoke-test directory maps beyond numbered workspaces
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          # A non-numbered document workspace: once the README names a top-level
+          # folder it is the directory map, so every top-level folder belongs in it.
+          ws="$workdir/ws"
+          mkdir -p "$ws/20260903推进会" "$ws/2026年总结" "$ws/未登记文件夹"
+          printf 'x\n' > "$ws/20260903推进会/通知.pdf"
+          printf 'x\n' > "$ws/2026年总结/报告 20261218.docx"
+          printf -- '# Map\n\n- `20260903推进会/`\n- `2026年总结/`\n' > "$ws/README.md"
+          output="$(node scripts/audit-repo.mjs "$ws")"
+          printf '%s\n' "$output"
+          grep -q '\[unregistered-dir\].*未登记文件夹/' <<<"$output"
+          printf -- '- `未登记文件夹/`\n' >> "$ws/README.md"
+          node scripts/audit-repo.mjs "$ws" --fail
+          # A non-git code snapshot holds no office documents: not a document workspace.
+          code="$workdir/code"
+          mkdir -p "$code/src" "$code/tests"
+          printf 'x\n' > "$code/src/a.js"
+          printf 'x\n' > "$code/tests/a.test.js"
+          printf -- '- `src/`\n' > "$code/README.md"
+          node scripts/audit-repo.mjs "$code" --fail
+          # Two numbered folders mark a document workspace even inside a git repository.
+          gitws="$workdir/gitws"
+          mkdir -p "$gitws/01_材料" "$gitws/02_简报"
+          git -C "$gitws" init -q
+          output="$(node scripts/audit-repo.mjs "$gitws")"
+          printf '%s\n' "$output"
+          grep -q 'WARN \[directory-map\]' <<<"$output"
+          printf -- '- `01_材料/`\n- `02_简报/`\n' > "$gitws/README.md"
+          node scripts/audit-repo.mjs "$gitws" --fail
+
+      - name: Smoke-test directory map in CLAUDE.md and root-clutter counting
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          # The directory map may live in CLAUDE.md instead of README.md.
+          alt="$workdir/alt"
+          mkdir -p "$alt/01_材料" "$alt/tmp"
+          printf 'x\n' > "$alt/01_材料/a.docx"
+          printf -- '# Rules\n\n- `01_材料/`\n- `tmp/`\n' > "$alt/CLAUDE.md"
+          output="$(node scripts/audit-repo.mjs "$alt")"
+          printf '%s\n' "$output"
+          grep -q 'INFO \[scratch-dir\].*registered' <<<"$output"
+          node scripts/audit-repo.mjs "$alt" --fail
+          # README.md is the map, not a loose document.
+          rc="$workdir/rc"
+          mkdir -p "$rc"
+          printf '# Map\n' > "$rc/README.md"
+          for i in 1 2 3 4 5 6 7 8 9; do printf 'x\n' > "$rc/draft$i.docx"; done
+          output="$(node scripts/audit-repo.mjs "$rc")"
+          printf '%s\n' "$output"
+          if grep -q '\[root-clutter\]' <<<"$output"; then
+            echo "README.md must not count as a loose document"
+            exit 1
+          fi
+
+      - name: Smoke-test paths with spaces and whitespace-separated dates
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          ws="$workdir/ws"
+          mkdir -p "$ws/01_材料"
+          printf 'x\n' > "$ws/01_材料/报告 20261218.docx"
+          printf 'x\n' > "$ws/01_材料/表.xlsx"
+          printf -- '# Map\n\n- `01_材料/`\n' > "$ws/README.md"
+          {
+            # prose around a path is not a path
+            printf -- '- 两段路径 `01_材料/报告 20261218.docx 和 01_材料/表.xlsx`。\n'
+            printf -- '- 命令 `01_材料/build.sh 打包`。\n'
+            printf -- '- 正则 `01_材料/\\d+\\.docx`。\n'
+          } > "$ws/01_材料/notes.md"
+          # a date glued to the title still marks a snapshot
+          printf -- '- [old](missing.md)\n' > "$ws/01_材料/分析_20260819.md"
+          printf -- '- [old](missing.md)\n' > "$ws/01_材料/20261020_report.md"
+          node scripts/audit-repo.mjs "$ws" --fail
+          # a whitespace-separated date names a current document: it is audited
+          printf -- '- [old](missing.md)\n' > "$ws/01_材料/20261218 说明.md"
+          printf -- '- [old](missing.md)\n' > "$ws/01_材料/说明 20261218.md"
+          printf -- '- 现行稿 `01_材料/报告 20261218.docx`。\n- 过期 `01_材料/报告 20261219.docx`。\n- 反斜杠过期 `01_材料\\不存在.docx`。\n- 过期文件夹 `01_材料/旧 文件夹/`。\n' >> "$ws/01_材料/说明 20261218.md"
+          printf 'x\r\ny\n' >> "$ws/01_材料/说明 20261218.md"
+          output="$(node scripts/audit-repo.mjs "$ws")"
+          printf '%s\n' "$output"
+          grep -q '\[broken-link\].*01_材料/说明 20261218.md:1' <<<"$output"
+          grep -q '\[broken-link\].*01_材料/20261218 说明.md:1' <<<"$output"
+          grep -q '\[mixed-line-endings\] 01_材料/说明 20261218.md' <<<"$output"
+          grep -q 'does not exist "01_材料/报告 20261219.docx" in 01_材料/说明 20261218.md:3' <<<"$output"
+          grep -q 'does not exist "01_材料\\不存在.docx" in 01_材料/说明 20261218.md:4' <<<"$output"
+          grep -q 'does not exist "01_材料/旧 文件夹/" in 01_材料/说明 20261218.md:5' <<<"$output"
+          if grep -qE '\[(broken-link|inline-path)\].*(分析_20260819|20261020_report)\.md:' <<<"$output"; then
+            echo "a date glued to the title must keep the snapshot exemption"
+            exit 1
+          fi
+
+      - name: Smoke-test lock files, backups and empty directories
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          ws="$workdir/ws"
+          mkdir -p "$ws/01_材料/搬空的目录" "$ws/02_简报" "$ws/_check_tmp/空"
+          printf 'x\n' > "$ws/01_材料/报告.docx"
+          printf 'x\n' > "$ws/01_材料/~\$报告.docx"
+          printf 'x\n' > "$ws/01_材料/.~lock.报告.docx#"
+          printf 'x\n' > "$ws/01_材料/旧稿.bak"
+          printf 'x\n' > "$ws/02_简报/a.pdf"
+          printf -- '- `01_材料/`\n- `02_简报/`\n- `_check_tmp/`\n' > "$ws/README.md"
+          output="$(node scripts/audit-repo.mjs "$ws")"
+          printf '%s\n' "$output"
+          grep -q 'INFO \[lock-file\].*01_材料/~\$报告.docx' <<<"$output"
+          grep -q 'INFO \[lock-file\].*01_材料/\.~lock\.报告\.docx#' <<<"$output"
+          grep -q 'WARN \[backup-file\].*01_材料/旧稿.bak' <<<"$output"
+          grep -q 'INFO \[empty-dir\].*01_材料/搬空的目录/' <<<"$output"
+          if grep -q '\[empty-dir\].*_check_tmp' <<<"$output"; then
+            echo "a scratch directory is not part of the layout"
+            exit 1
+          fi
+          rm "$ws/01_材料/~\$报告.docx" "$ws/01_材料/.~lock.报告.docx#" "$ws/01_材料/旧稿.bak"
+          rmdir "$ws/01_材料/搬空的目录"
+          node scripts/audit-repo.mjs "$ws" --fail
+          # A git-ignored backup in a git repository is developer output, and so
+          # is an empty directory inside a git-ignored tree.
+          repo="$workdir/repo"
+          mkdir -p "$repo/docs" "$repo/cache/empty"
+          git -C "$repo" init -q
+          printf '*.bak\ncache/\n' > "$repo/.gitignore"
+          printf 'x\n' > "$repo/docs/notes.bak"
+          output="$(node scripts/audit-repo.mjs "$repo")"
+          printf '%s\n' "$output"
+          if grep -qE '\[(backup-file|empty-dir)\]' <<<"$output"; then
+            echo "git-ignored developer output must not be reported"
+            exit 1
+          fi
+          node scripts/audit-repo.mjs "$repo" --fail
 
       - name: Smoke-test sync conflict copies
         run: |
