@@ -69,6 +69,17 @@ The script is read-only and needs only Node. `--fail` exits 1 when any warning i
 
 See [SKILL.md](SKILL.md) for the agent workflow and fix playbook.
 
+## Workflow notes
+
+- **Multi-repository workspaces:** when the working directory is not itself a git repository and
+  contains several child repositories, the agent audits each repository separately (one script run
+  per repository root) instead of running once on the container directory. With 3+ repositories or
+  substantive findings it proposes fanning out read-only per-repository audit agents and asks
+  before editing.
+- **Commit + push reminder:** after fixes are verified, the agent lists the affected repositories,
+  says the changes are uncommitted, proposes per-repository commit messages (respecting each
+  repo's CLAUDE.md rules) and reminds about pushing — but only commits or pushes when asked.
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
