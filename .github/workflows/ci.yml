@@ -88,7 +88,7 @@ jobs:
             printf -- '- Elided path `docs/superpowers/.../2026-09-09-x.md` is fine.\n'
             printf -- '- Template path `docs/oem-results-YYYY-MM-DD.md` is fine.\n'
             printf -- '- Template path `docs/assets/terminology-NNN-<date>.docx` is fine.\n'
-            printf -- '- Code refs `tools/exists.py:41,47`, `tools/exists.py:1026/1043/1081`, `tools/exists.py:filterManifestForProfile` are fine.\n'
+            printf -- '- Code refs `tools/exists.py:41,47`, `tools/exists.py:1026/1043/1081`, `tools/exists.py:filterManifestForProfile`, `tools/exists.py#symbol()` are fine.\n'
             printf -- '- `docs/old.md` no longer exists here.\n'
             printf -- '- `tools/old.py` 已不在树里。\n'
             printf -- '\n> OH port removed from this repository.\n> `tools/a.ps1`, `tools/b.ps1` 都不在本仓库里。\n'
@@ -98,3 +98,85 @@ jobs:
           output="$(node scripts/audit-repo.mjs "$repo")"
           printf '%s\n' "$output"
           grep -q 'does not exist "tools/missing.py"' <<<"$output"
+
+      - name: Smoke-test Chinese dated snapshots, historical wording and docs index
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/docs" "$repo/scripts" "$repo/债券基金"
+          printf '# Clean\n' > "$repo/README.md"
+          printf '# Docs\n' > "$repo/docs/INDEX.md"
+          printf 'x\n' > "$repo/scripts/exists.py"
+          printf 'x\n' > "$repo/债券基金/current.md"
+          {
+            printf '# Snapshot\n\n'
+            printf -- '- Old link [x](missing.md) and missing `债券基金/missing.md`.\n'
+          } > "$repo/债券基金/分析_20260819.md"
+          {
+            printf '# Notes\n\n'
+            printf -- '- 原 `债券基金/old-20260819.md` 已并入主报告 → 现权威为 `债券基金/current.md`。\n'
+            printf -- '- 原引用的 `债券基金/old-two.md` 文件不存在，该报告实际已迁至 `债券基金/current.md`。\n'
+            printf -- '- 当前权威为 `债券基金/current.md`。\n'
+          } > "$repo/docs/note.md"
+          node scripts/audit-repo.mjs "$repo" --fail
+
+      - name: Smoke-test path checks still catch missing paths
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/docs" "$repo/scripts"
+          printf '# Clean\n' > "$repo/README.md"
+          printf '# Index\n' > "$repo/docs/README.md"
+          printf 'x\n' > "$repo/scripts/exists.py"
+          {
+            printf '# Notes\n\n'
+            printf -- '- 详见/分别见 `scripts/missing-one.md`。\n'
+            printf -- '- 特别说明：`scripts/missing-two.md`。\n'
+            printf -- '- Supports `Windows/Linux` and a code path `cmd/tool.go`, see `scripts/missing-three.md` and `scripts/exists.py`.\n'
+          } > "$repo/docs/note.md"
+          if node scripts/audit-repo.mjs "$repo" --fail; then
+            echo "expected the missing paths to be reported"
+            exit 1
+          fi
+          output="$(node scripts/audit-repo.mjs "$repo")"
+          printf '%s\n' "$output"
+          grep -q 'does not exist "scripts/missing-one.md"' <<<"$output"
+          grep -q 'does not exist "scripts/missing-two.md"' <<<"$output"
+          grep -q 'does not exist "scripts/missing-three.md"' <<<"$output"
+
+      - name: Smoke-test packaging exclusions for file-level patterns and negations
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/.claude" "$repo/tmp"
+          git -C "$repo" init -q
+          printf 'tmp/\n' > "$repo/.gitignore"
+          printf '# Clean\n' > "$repo/README.md"
+          printf '.claude/settings.local.json\ntmp/\n!tmp/\n' > "$repo/.vscodeignore"
+          if node scripts/audit-repo.mjs "$repo" --fail; then
+            echo "expected file-level pattern and negated dir to be flagged"
+            exit 1
+          fi
+          output="$(node scripts/audit-repo.mjs "$repo")"
+          printf '%s\n' "$output"
+          grep -q 'WARN \[packaging-exclusion\] \.claude/ exists' <<<"$output"
+          grep -q 'WARN \[packaging-exclusion\] tmp/ exists' <<<"$output"
+          printf '.claude/**\ntmp/\n' > "$repo/.vscodeignore"
+          node scripts/audit-repo.mjs "$repo" --fail
+
+      - name: Smoke-test git checks from a repository subdirectory
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/pkg/tmp"
+          git -C "$repo" init -q
+          printf 'tmp/\n__pycache__/\n' > "$repo/.gitignore"
+          printf '# Pkg\n' > "$repo/pkg/README.md"
+          output="$(node scripts/audit-repo.mjs "$repo/pkg")"
+          printf '%s\n' "$output"
+          grep -q 'INFO \[scratch-dir\].*git-ignored' <<<"$output"
+          node scripts/audit-repo.mjs "$repo/pkg" --fail

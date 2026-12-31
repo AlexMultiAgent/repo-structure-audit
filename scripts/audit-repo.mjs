@@ -19,8 +19,11 @@ const root = resolve(rootArg ?? process.cwd());
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', 'out', '.vscode-test', 'build']);
 const ARTIFACT_FILE = /\.(vsix|difypkg|tgz|tar\.gz|zip|log|bak|orig)$/i;
 const SCRATCH_DIR = /^tmp(?:[-.]|$)/;
-const DATED_PREFIX = /^\d{4}-\d{2}-\d{2}/;
-const DATED_SUFFIX = /-\d{4}-\d{2}(?:-\d{2})?$/;
+// Dated snapshot names: `2026-12-30-topic.md`, `topic-2026-12-30.md`,
+// `topic_2026-12-30.md`, and the Chinese-style `_YYYYMMDD` suffix / `YYYYMMDD_`
+// prefix used by research reports (`分析_20260819.md`, `20261020_report.md`).
+const DATED_PREFIX = /^(?:\d{4}-\d{2}-\d{2}|\d{8})/;
+const DATED_SUFFIX = /[-_](?:\d{4}-\d{2}(?:-\d{2})?|\d{8})$/;
 const isDatedFile = (file) => {
   const stem = basename(file).replace(/\.md$/i, '');
   return DATED_PREFIX.test(stem) || DATED_SUFFIX.test(stem);
@@ -68,13 +71,14 @@ const EMPTY_DOC_EXT = new Set([
 const TOOL_PROFILE_SEGMENT = /(^_pylibs$|^_vendor$|^node_modules$|^site-packages$|^vendor$|profile)/i;
 // Words on a line that mark a historical / moved-path mention rather than a
 // current path reference (Chinese and English prose).
-const HISTORICAL_LINE = /原位置|原路径|原目录|现位置|原处|移入|移走|已移|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除|已删|已移除|不在树里|不在本仓库|不在仓库|未入库|未提交|\b(?:previously|formerly|used to|was moved|were moved|moved from|moved to|renamed|historical|matched|resolved to|would resolve|did not exist|does not exist|never existed|nonexistent|no such file|no longer exists?|no longer present|removed from|has been removed|has been deleted|was deleted|were deleted|deleted in|not in this repo|never committed|instead of)\b/i;
+const HISTORICAL_LINE = /原位置|原路径|原目录|原引用|原文件|原链接|原地址|现位置|现权威|现位于|原处|移入|移走|已移|移至|迁移|迁至|已迁至|迁出|迁入|搬至|搬入|并入|已并入|合并至|合并入|归档至|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除|已删|已移除|文件不存在|路径不存在|已不存在|不在树里|不在本仓库|不在仓库|未入库|未提交|\b(?:previously|formerly|used to|was moved|were moved|moved from|moved to|renamed|historical|matched|resolved to|would resolve|did not exist|does not exist|never existed|nonexistent|no such file|no longer exists?|no longer present|removed from|has been removed|has been deleted|was deleted|were deleted|deleted in|not in this repo|never committed|instead of)\b/i;
 // Placeholder segments in template paths (`docs/oem-rom-survival-results-YYYY-MM-DD.md`,
 // `docs/assets/terminology-NNN-<date>.docx`) are not literal paths.
 const PLACEHOLDER_SEGMENT = /\b(?:YYYY|YY|MM|DD|NN+|XX+)\b/;
 // A backticked path right after a negation is an anti-example
 // (「不要写 `evaluation/results/x.md`」), not a current path reference.
-const NEGATED_MENTION = /(?:不要|别|勿|避免|禁止|反例|错误写法|not\s+write)[^\n`]{0,12}$/i;
+// Bare 别 is not enough — it would match 分别 / 特别.
+const NEGATED_MENTION = /(?:不要|别(?:写|用|引用|提|加|填|放|出现)|勿|避免|禁止|反例|错误写法|not\s+write)[^\n`]{0,12}$/i;
 // Prose about an upstream / external repository (「按作者 revision 的 `app/dailv.py` 移植：」)
 // cites another project's paths; they are not expected to exist in this repo.
 const EXTERNAL_LINE = /移植自|移植：|移植:|上游(?:仓库|项目|作者)|原仓库|原项目|外部仓库|外部项目/;
@@ -84,15 +88,27 @@ const EXTERNAL_LINE = /移植自|移植：|移植:|上游(?:仓库|项目|作者
 // paths in that project, not in this repository.
 const EXTERNAL_REPO_URL = /(?:github\.com\/|gh\s+api\s+repos\/)/i;
 const OWNER_REPO_TOKEN = /^[A-Za-z0-9][\w.-]*\/[\w.-]+$/;
+// Path-like tokens (`cmd/tool.go`) and OS / tech pairing words (`Windows/Linux`,
+// `macOS/Unix`) are not `owner/repo` citations.
+const NOT_REPO_WORD = /^(?:Windows|Linux|macOS|MacOS|Unix|Android|iOS|Darwin|HTTP|HTTPS|TODO|FIXME|CLI|API|JSON|YAML|PowerShell|Bash|Python|Node)\//;
+const BARE_OWNER_REPO = /(?:^|[^\w/.-])([A-Z][\w.-]*\/[\w.-]+)(?=$|[^\w/.-])/g;
 function citesExternalRepo(line) {
   if (EXTERNAL_REPO_URL.test(line)) return true;
   for (const match of line.matchAll(BACKTICK_RE)) {
     const token = match[1].trim();
     if (!OWNER_REPO_TOKEN.test(token)) continue;
     if (topDirPrefixes.some((prefix) => token.startsWith(prefix))) continue;
+    if (NOT_REPO_WORD.test(token)) continue;
+    if (/\.[A-Za-z0-9]+$/.test(token.split('/').pop())) continue;
     return true;
   }
-  return /(?:^|[^\w/.-])[A-Z][\w.-]*\/[\w.-]+(?=$|[^\w/.-])/.test(line);
+  for (const match of line.matchAll(BARE_OWNER_REPO)) {
+    const token = match[1];
+    if (topDirPrefixes.some((prefix) => token.startsWith(prefix))) continue;
+    if (NOT_REPO_WORD.test(token)) continue;
+    return true;
+  }
+  return false;
 }
 
 const findings = [];
@@ -122,8 +138,25 @@ function walk(dir, out = []) {
   return out;
 }
 
+// The audited path may be a subdirectory of a git repository (monorepo
+// package), so ask git rather than looking for `root/.git`.
+let gitRepoCache = null;
+function isInGitRepo() {
+  if (gitRepoCache !== null) return gitRepoCache;
+  try {
+    const out = execFileSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    gitRepoCache = out.trim() === 'true';
+  } catch {
+    gitRepoCache = false;
+  }
+  return gitRepoCache;
+}
+
 function isGitIgnored(relPath) {
-  if (!existsSync(join(root, '.git'))) return false;
+  if (!isInGitRepo()) return false;
   try {
     execFileSync('git', ['-C', root, 'check-ignore', '-q', relPath], { stdio: 'ignore' });
     return true;
@@ -147,11 +180,13 @@ function isInArchive(relPath) {
 // Code references point at a line or symbol inside a file:
 // `app/detector.py:324`, `app/detector.py:324-330`, `app/build.gradle.kts:41,47`,
 // `app/build.gradle.kts:1026/1043/1081`, `app/detector.py#L324`,
-// `app/model_preload.py::_export_onnx`, `app/build.gradle.kts:filterManifestForProfile`.
+// `app/build.gradle.kts#gitVersionName()`, `app/model_preload.py::_export_onnx`,
+// `app/build.gradle.kts:filterManifestForProfile`.
 // Only the file portion is a path.
 function stripCodeRef(token) {
   return token
     .replace(/#L\d+(?:-L?\d+)?$/i, '')
+    .replace(/#[A-Za-z_$][\w$]*(?:\(\))?$/, '')
     .replace(/::.*$/, '')
     .replace(/:\d+(?:[,/]\d+)+$/, '')
     .replace(/:\d+(?:[-–]\d+)?$/, '')
@@ -161,7 +196,7 @@ function stripCodeRef(token) {
 // For a tracked file, report whether the mixed endings live in the committed
 // blob (i/mixed) or only in the working copy (e.g. a line-ending checkout).
 function gitEolInfo(relPath) {
-  if (!existsSync(join(root, '.git'))) return null;
+  if (!isInGitRepo()) return null;
   try {
     const out = execFileSync('git', ['-C', root, 'ls-files', '--eol', '--', relPath], { encoding: 'utf8' });
     const match = out.match(/^\s*(i\/\S+)\s+(w\/\S+)/m);
@@ -273,24 +308,37 @@ const IGNORE_FILES = new Set(['.vscodeignore', '.difyignore']);
 function checkIgnoreFile(ignorePath) {
   const pkgDir = dirname(ignorePath);
   const ignoreName = basename(ignorePath);
-  const ignoreLines = readFileSync(ignorePath, 'utf8')
+  const ignoreRules = readFileSync(ignorePath, 'utf8')
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('#') && !line.startsWith('!'))
-    .map((line) =>
-      line
+    .filter((line) => line.length > 0 && !line.startsWith('#'))
+    .map((line) => {
+      const negated = line.startsWith('!');
+      const pattern = (negated ? line.slice(1) : line)
         .replace(/^\.\//, '')
         .replace(/^\//, '')
         .replace(/^\*\*\//, '')
         .replace(/\/\*\*$/, '')
-        .replace(/\/$/, ''),
-    );
-  const isIgnoredByList = (dirName) =>
-    ignoreLines.some((pattern) => {
-      if (pattern === dirName) return true;
-      if (pattern.endsWith('*') && dirName.startsWith(pattern.slice(0, -1))) return true;
-      return pattern.startsWith(`${dirName}/`);
-    });
+        .replace(/\/\*$/, '')
+        .replace(/\/$/, '');
+      return { negated, pattern };
+    })
+    .filter((rule) => rule.pattern.length > 0);
+  // A file-level pattern (`.claude/settings.local.json`) does not exclude the
+  // whole directory; only the directory itself or a glob over its name does.
+  const matchesDir = (pattern, dirName) => {
+    if (pattern === dirName) return true;
+    if (pattern.endsWith('*') && dirName.startsWith(pattern.slice(0, -1))) return true;
+    return false;
+  };
+  // Later rules win, so a negated directory (`!tmp/`) re-includes it.
+  const isIgnoredByList = (dirName) => {
+    let ignored = false;
+    for (const rule of ignoreRules) {
+      if (matchesDir(rule.pattern, dirName)) ignored = !rule.negated;
+    }
+    return ignored;
+  };
   for (const dirName of DEV_DIRS) {
     const full = join(pkgDir, dirName);
     let isDir = false;
