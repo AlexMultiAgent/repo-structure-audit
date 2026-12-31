@@ -1,6 +1,6 @@
 ---
 name: repo-structure-audit
-description: Use when auditing, cleaning up, or reorganizing a repository's layout — stray build artifacts, scratch dirs or non-standard dated docs at the repo root, a docs/ tree without an index, an oversized CLAUDE.md/AGENTS.md, unmarked historical plan/spec/quarantine folders, broken relative links or stale backticked paths in docs, regenerated caches or zero-byte truncated files, mixed CRLF/LF line endings, numbered document-workspace folders missing from the README map, or tool/dir additions that would leak into a VSIX / Dify plugin package through missing .vscodeignore or .difyignore entries.
+description: Use when auditing, cleaning up, or reorganizing a repository's layout — stray build artifacts, scratch dirs or non-standard dated docs at the repo root, a docs/ tree without an index, an oversized CLAUDE.md/AGENTS.md, unmarked historical plan/spec/quarantine folders, broken relative links or stale backticked paths in docs, regenerated caches or zero-byte truncated files, mixed CRLF/LF line endings, numbered document-workspace folders missing from the README map, or tool/dir additions that would leak into a VSIX / Dify plugin package through missing .vscodeignore or .difyignore entries. Works for a single repository or a multi-repository workspace (audit each repository separately).
 ---
 
 # Repository structure audit
@@ -12,6 +12,26 @@ Works for code repositories and for document / research workspaces that use numb
 folders (`01_论文定稿/`, `02_历史版本与旧稿/`, …), dated quarantine folders
 (`_待清理_YYYYMMDD/`, `_archive_2026-12-31/`) and a root `README.md` / `CLAUDE.md` as the
 directory map. The script never modifies files.
+
+## 0. Identify the target first
+
+Before running the check, look at the directory structure:
+
+- **Single repository / document workspace:** the target has `.git/`, or is itself a numbered
+  document workspace. Audit it directly with section 1.
+- **Multi-repository workspace:** the working directory has no `.git/` and holds several child
+  repositories (each child has `.git/`), optionally with other folders. **Audit each repository
+  separately** — run the script once per repository root, never once on the container directory
+  (git-backed checks such as git-ignored caches/scratch dirs and eol index state are wrong there,
+  and paths are reported relative to the wrong root). First list the discovered repositories and
+  the script summary for each; then handle findings per repository.
+- **Agent fan-out:** when a workspace has multiple repositories (rule of thumb: 3+ repositories,
+  or several with non-trivial findings), propose fanning out independent read-only audit
+  sub-agents — one per repository plus one for the skill/tooling — and ask the user whether to
+  fan out. Keep sub-agents read-only (audit, classify findings, propose exact fixes); apply edits
+  yourself or after the user confirms. For one or two clean repositories, a direct pass is fine.
+- Report results per repository (a table of WARN/INFO counts with one-line verdicts) rather than
+  mixing them together.
 
 ## 1. Run the check
 
@@ -111,3 +131,9 @@ node <skill-dir>/scripts/audit-repo.mjs
   check; in a paper workspace: `verify_final.py`, `_stats_three.py` if the project has them).
 - Report what moved, what was left alone and why. If the change touches only docs and scripts,
   say whether the repo's release gate treats it as a version bump or not.
+- **Remind the user about commit + push.** If any repository (including the skill itself) now has
+  changes, list the affected repositories and say the changes are uncommitted; propose a commit
+  grouping and message per repository (respecting each repo's `CLAUDE.md` rules on trailers,
+  commit style and version bumps) and remind the user to push if they want the changes remote.
+  Only commit or push when the user asks. When a push is rejected because the remote moved,
+  fetch and rebase/merge the local commit before pushing; never force-push.
