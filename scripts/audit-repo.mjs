@@ -68,7 +68,10 @@ const EMPTY_DOC_EXT = new Set([
 const TOOL_PROFILE_SEGMENT = /(^_pylibs$|^_vendor$|^node_modules$|^site-packages$|^vendor$|profile)/i;
 // Words on a line that mark a historical / moved-path mention rather than a
 // current path reference (Chinese and English prose).
-const HISTORICAL_LINE = /原位置|原路径|原目录|现位置|原处|移入|移走|已移|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除|\b(?:previously|formerly|used to|was moved|were moved|moved from|moved to|renamed|historical|matched|resolved to|would resolve|did not exist|does not exist|never existed|nonexistent|no such file|instead of)\b/i;
+const HISTORICAL_LINE = /原位置|原路径|原目录|现位置|原处|移入|移走|已移|改为|改名|更名|改题|定名|终定|曾|历史|已改|快照|之前|此前|原为|原在|旧写法|隔离|删除|移除|已删|已移除|不在树里|不在本仓库|不在仓库|未入库|未提交|\b(?:previously|formerly|used to|was moved|were moved|moved from|moved to|renamed|historical|matched|resolved to|would resolve|did not exist|does not exist|never existed|nonexistent|no such file|no longer exists?|no longer present|removed from|has been removed|has been deleted|was deleted|were deleted|deleted in|not in this repo|never committed|instead of)\b/i;
+// Placeholder segments in template paths (`docs/oem-rom-survival-results-YYYY-MM-DD.md`,
+// `docs/assets/terminology-NNN-<date>.docx`) are not literal paths.
+const PLACEHOLDER_SEGMENT = /\b(?:YYYY|YY|MM|DD|NN+|XX+)\b/;
 // A backticked path right after a negation is an anti-example
 // (「不要写 `evaluation/results/x.md`」), not a current path reference.
 const NEGATED_MENTION = /(?:不要|别|勿|避免|禁止|反例|错误写法|not\s+write)[^\n`]{0,12}$/i;
@@ -142,13 +145,17 @@ function isInArchive(relPath) {
 }
 
 // Code references point at a line or symbol inside a file:
-// `app/detector.py:324`, `app/detector.py:324-330`, `app/detector.py#L324`,
-// `app/model_preload.py::_export_onnx`. Only the file portion is a path.
+// `app/detector.py:324`, `app/detector.py:324-330`, `app/build.gradle.kts:41,47`,
+// `app/build.gradle.kts:1026/1043/1081`, `app/detector.py#L324`,
+// `app/model_preload.py::_export_onnx`, `app/build.gradle.kts:filterManifestForProfile`.
+// Only the file portion is a path.
 function stripCodeRef(token) {
   return token
     .replace(/#L\d+(?:-L?\d+)?$/i, '')
     .replace(/::.*$/, '')
-    .replace(/:\d+(?:[-–]\d+)?$/, '');
+    .replace(/:\d+(?:[,/]\d+)+$/, '')
+    .replace(/:\d+(?:[-–]\d+)?$/, '')
+    .replace(/:[A-Za-z_$][\w$]*$/, '');
 }
 
 // For a tracked file, report whether the mixed endings live in the committed
@@ -429,6 +436,19 @@ const topDirPrefixes = topDirs.map((name) => `${name}/`);
 
 for (const file of markdownFiles) {
   const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+  // A historical note often wraps across several blockquote lines
+  // (`> ... tools/release-oh-hap.ps1 ...` / `> ... 都不在本仓库里`). Treat
+  // the whole blockquote paragraph as the context for the historical check.
+  const historicalQuoteLines = new Array(lines.length).fill(false);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!/^\s*>/.test(lines[i]) || historicalQuoteLines[i]) continue;
+    let j = i;
+    while (j < lines.length && /^\s*>/.test(lines[j])) j += 1;
+    if (HISTORICAL_LINE.test(lines.slice(i, j).join('\n'))) {
+      for (let k = i; k < j; k += 1) historicalQuoteLines[k] = true;
+    }
+    i = j - 1;
+  }
   let inFence = false;
   let inMovedTable = false;
   for (let i = 0; i < lines.length; i += 1) {
@@ -473,11 +493,13 @@ for (const file of markdownFiles) {
     // their file portion; runtime artifacts under git-ignored dirs (caches,
     // scratch dirs) are expected to be absent; negated anti-examples and
     // upstream-repository references are skipped.
-    if (HISTORICAL_LINE.test(line)) continue;
+    if (HISTORICAL_LINE.test(line) || historicalQuoteLines[i]) continue;
     if (EXTERNAL_LINE.test(line) || citesExternalRepo(line)) continue;
     for (const match of line.matchAll(BACKTICK_RE)) {
       const token = match[1].trim();
       if (!token || /[\s…*<>{}|]/.test(token)) continue;
+      if (token.includes('...')) continue; // elided path (`docs/superpowers/.../x.md`)
+      if (PLACEHOLDER_SEGMENT.test(token)) continue; // template path (`...-YYYY-MM-DD.md`)
       if (!topDirPrefixes.some((prefix) => token.startsWith(prefix))) continue;
       if (!token.includes('/')) continue;
       const before = line.slice(Math.max(0, match.index - 32), match.index);

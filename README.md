@@ -6,14 +6,36 @@ Node script, then guides judgment-driven fixes.
 
 ## Install
 
-Copy this folder into your personal skills directory:
+### Claude Code — personal skill
 
 ```bash
 git clone https://github.com/AlexMultiAgent/repo-structure-audit.git \
   ~/.claude/skills/repo-structure-audit
 ```
 
-Claude Code picks it up automatically for every project.
+Claude Code picks it up automatically for every project. For one repository only, clone into
+`<repo>/.claude/skills/repo-structure-audit` instead.
+
+### Claude Code — plugin marketplace
+
+```text
+/plugin marketplace add AlexMultiAgent/repo-structure-audit
+/plugin install repo-structure-audit --marketplace AlexMultiAgent/repo-structure-audit
+```
+
+### Other agents (Codex, Cursor, …)
+
+The folder follows the Agent Skills open standard (`SKILL.md` + `scripts/`). With Vercel Labs'
+community `skills` CLI:
+
+```bash
+npx skills add AlexMultiAgent/repo-structure-audit
+```
+
+It installs into `.agents/skills/` and links it into `.claude/skills/`.
+
+Nothing is auto-discovered just because the repository is public — pick one of the install paths
+above.
 
 ## Run the check manually
 
@@ -41,7 +63,7 @@ The script is read-only and needs only Node. `--fail` exits 1 when any warning i
 | `cache-artifacts` | regenerated `__pycache__/` or `*.pyc` outside a quarantine/archive folder (git-ignored caches are skipped) |
 | `empty-file` | zero-byte document-like files (likely truncated downloads) — info |
 | `broken-link` | broken relative links in markdown (dated files and archive folders skipped) |
-| `inline-path` | backticked project-relative paths in current docs that do not resolve from the repo root, file directory or package root (historical move/rename rows, code refs `file.py:324` / `file.py::symbol`, git-ignored runtime paths, negated anti-examples, upstream/external-repository citations (`owner/repo`, `github.com/` URLs) and English historical wording (`matched`, `resolved to`, `previously`) skipped) |
+| `inline-path` | backticked project-relative paths in current docs that do not resolve from the repo root, file directory or package root (historical move/rename rows and wrapped blockquotes, code refs `file.py:324` / `file.py:41,47` / `file.py::symbol` / `file.py:symbol`, git-ignored runtime paths, negated anti-examples, elided `…` / `...` paths, placeholder templates (`YYYY-MM-DD`, `NNN`), upstream/external-repository citations (`owner/repo`, `github.com/` URLs) and historical wording (`matched`, `no longer exists`, `不在树里`, `未入库`, …) skipped) |
 | `mixed-line-endings` | markdown files mixing CRLF and LF (historical snapshots skipped; includes git index/worktree eol state when in a git repo) |
 | `large-markdown` | markdown files over 1000 lines (info) |
 

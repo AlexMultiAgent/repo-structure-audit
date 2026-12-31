@@ -63,3 +63,27 @@ jobs:
           printf '# Index\n' > "$repo/docs/README.md"
           printf -- '- Upstream `OtherOrg/tool` (`src/upstream.ts`) — mirrored.\n- `git diff -- src/core` matched `mcp/src/core` once.\n' > "$repo/docs/note.md"
           node scripts/audit-repo.mjs "$repo" --fail
+
+      - name: Smoke-test historical notes, elided and placeholder paths, code refs
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          repo="$workdir/repo"
+          mkdir -p "$repo/docs" "$repo/tools"
+          printf '# Clean\n' > "$repo/README.md"
+          printf 'print("ok")\n' > "$repo/tools/exists.py"
+          {
+            printf '# Notes\n\n'
+            printf -- '- Elided path `docs/superpowers/.../2026-09-09-x.md` is fine.\n'
+            printf -- '- Template path `docs/oem-results-YYYY-MM-DD.md` is fine.\n'
+            printf -- '- Template path `docs/assets/terminology-NNN-<date>.docx` is fine.\n'
+            printf -- '- Code refs `tools/exists.py:41,47`, `tools/exists.py:1026/1043/1081`, `tools/exists.py:filterManifestForProfile` are fine.\n'
+            printf -- '- `docs/old.md` no longer exists here.\n'
+            printf -- '- `tools/old.py` 已不在树里。\n'
+            printf -- '\n> OH port removed from this repository.\n> `tools/a.ps1`, `tools/b.ps1` 都不在本仓库里。\n'
+          } > "$repo/docs/note.md"
+          node scripts/audit-repo.mjs "$repo" --fail
+          printf -- '- A genuinely missing path `tools/missing.py` still warns.\n' >> "$repo/docs/note.md"
+          output="$(node scripts/audit-repo.mjs "$repo")"
+          printf '%s\n' "$output"
+          grep -q 'does not exist "tools/missing.py"' <<<"$output"

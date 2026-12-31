@@ -1,0 +1,22 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "repo-structure-audit-marketplace",
+  "description": "Marketplace for the repo-structure-audit skill",
+  "owner": {
+    "name": "AlexMultiAgent"
+  },
+  "plugins": [
+    {
+      "name": "repo-structure-audit",
+      "description": "Read-only repository structure audit script plus a fix playbook for docs trees, agent docs, archives, links, line endings and packaging exclusions.",
+      "source": "./",
+      "category": "development",
+      "keywords": [
+        "repository",
+        "structure",
+        "audit",
+        "documentation"
+      ]
+    }
+  ]
+}
