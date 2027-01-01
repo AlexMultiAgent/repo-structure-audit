@@ -123,7 +123,8 @@ includes itself — directly or through another file — is reported rather than
 **Waiving a convention for one path.** A rule and its exception live in the same file:
 `except` names the paths a convention does not apply to. Each path is relative to the
 configuration file that declares it, and covers the path itself and everything below it.
-The convention is inert there — declared and built-in alike:
+
+An **array** waives the whole convention at those paths — declared and built-in alike:
 
 ```json
 {
@@ -133,9 +134,24 @@ The convention is inert there — declared and built-in alike:
 ```
 
 Every package but `packages/legacy` treats `work/` as scratch; inside that subtree the
-audit walks it like any other directory. Exemptions can waive `scratchDirs`,
-`archiveDirs`, `quarantineDirs`, `skipDirs` and `devDirs`. They union across the whole
-chain — every configuration's exemption applies, and there is no way to un-exempt.
+audit walks it like any other directory — including one named `tmp`.
+
+An **object** waives one declared entry at those paths, leaving the other entries and the
+built-ins active:
+
+```json
+{
+  "scratchDirs": ["work", "shed"],
+  "except": { "scratchDirs": { "work": ["packages/legacy"] } }
+}
+```
+
+`packages/legacy/work` is audited, `packages/legacy/shed` is still scratch, and a
+built-in scratch name there is still skipped.
+
+Exemptions can waive `scratchDirs`, `archiveDirs`, `quarantineDirs`, `skipDirs` and
+`devDirs`. They union across the whole chain — every configuration's exemption applies,
+and there is no way to un-exempt.
 
 **Composing several sources.** `extends` may name several files, and `--config` may be
 given more than once. The files are composed in the order given, each key resolved

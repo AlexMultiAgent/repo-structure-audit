@@ -153,7 +153,9 @@ function add(level, check, message, path) {
 
 function shouldSkipDir(name, inForce, relDirPath) {
   if (name.startsWith('.')) return true;
-  if (!inForce.isExempt('skipDirs', relDirPath) && inForce.skipDirs.has(name)) return true;
+  const skipWaived = inForce.isExempt('skipDirs', relDirPath)
+    || inForce.isEntryExempt('skipDirs', name, relDirPath);
+  if (!skipWaived && inForce.skipDirs.has(name)) return true;
   return inForce.isScratchDir(name, relDirPath);
 }
 
@@ -596,7 +598,9 @@ function checkIgnoreFile(ignorePath) {
   // package exempted from the dev-dir convention ships none of them.
   const relPkg = rel(pkgDir);
   const inForce = settings.settingsAt(relPkg);
-  const devDirNames = inForce.isExempt('devDirs', relPkg) ? [] : inForce.devDirs;
+  const devDirNames = inForce.isExempt('devDirs', relPkg)
+    ? []
+    : inForce.devDirs.filter((dirName) => !inForce.isEntryExempt('devDirs', dirName, relPkg));
   const ignoreRules = readFileSync(ignorePath, 'utf8')
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -691,7 +695,9 @@ for (const pkgDir of packageRoots) {
   if (ignoreFileDirs.has(pkgDir)) continue;
   if (!isShippablePackage(pkgDir)) continue;
   const pkgInForce = settings.settingsAt(rel(pkgDir));
-  const devDirNames = pkgInForce.isExempt('devDirs', rel(pkgDir)) ? [] : pkgInForce.devDirs;
+  const devDirNames = pkgInForce.isExempt('devDirs', rel(pkgDir))
+    ? []
+    : pkgInForce.devDirs.filter((dirName) => !pkgInForce.isEntryExempt('devDirs', dirName, rel(pkgDir)));
   const leaked = devDirNames.filter((dirName) => {
     const full = join(pkgDir, dirName);
     try {

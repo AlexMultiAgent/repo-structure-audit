@@ -258,15 +258,29 @@ function validateConfig(config) {
             : `unknown key "except.${subKey}"`);
           continue;
         }
-        if (!Array.isArray(subValue)) {
-          problems.push(`"except.${subKey}" must be an array of paths, got ${JSON.stringify(subValue)}`);
-          continue;
-        }
-        subValue.forEach((entry, index) => {
-          if (typeof entry !== 'string' || entry.trim() === '') {
-            problems.push(`"except.${subKey}[${index}]" must be a non-empty path`);
+        // Two forms: an array waives the whole convention at those paths; an
+        // object waives one declared entry (`"work": ["packages/legacy"]`)
+        // at those paths, leaving the other entries and the built-ins alone.
+        const checkPaths = (label, paths) => {
+          if (!Array.isArray(paths)) {
+            problems.push(`"${label}" must be an array of paths, got ${JSON.stringify(paths)}`);
+            return;
           }
-        });
+          paths.forEach((entry, index) => {
+            if (typeof entry !== 'string' || entry.trim() === '') {
+              problems.push(`"${label}[${index}]" must be a non-empty path`);
+            }
+          });
+        };
+        if (Array.isArray(subValue)) {
+          checkPaths(`except.${subKey}`, subValue);
+        } else if (subValue !== null && typeof subValue === 'object') {
+          for (const [entryName, paths] of Object.entries(subValue)) {
+            checkPaths(`except.${subKey}.${JSON.stringify(entryName)}`, paths);
+          }
+        } else {
+          problems.push(`"except.${subKey}" must be an array of paths or an object mapping entries to paths, got ${JSON.stringify(subValue)}`);
+        }
       }
       continue;
     }
@@ -327,32 +341,53 @@ function buildSettings(declared) {
   );
 
   // The paths a convention has been waived for, keyed by the convention. An
-  // exemption covers the path itself and everything below it, and it silences
-  // the whole convention there — declared and built-in alike. `relDir` is the
-  // directory's path relative to the audit root; without one there is nothing
-  // to compare against.
+  // exemption covers the path itself and everything below it. `all` waives
+  // the whole convention at those paths — declared and built-in alike;
+  // `entries` waives one declared entry at its paths, leaving the other
+  // entries and the built-ins active. `relDir` is the directory's path
+  // relative to the audit root; without one there is nothing to compare.
   const except = declared.except ?? {};
+  const coversPath = (paths, relDir) => (
+    paths.some((exemptPath) => relDir === exemptPath || relDir.startsWith(`${exemptPath}/`))
+  );
   const isExempt = (key, relDir) => {
-    const paths = except[key];
-    if (!paths || !relDir) return false;
-    return paths.some((exemptPath) => relDir === exemptPath || relDir.startsWith(`${exemptPath}/`));
+    const resolved = except[key];
+    if (!resolved || !relDir) return false;
+    return coversPath(resolved.all, relDir);
+  };
+  // The compiled entry patterns, so a waiver key compiles once.
+  const entryPatterns = new Map();
+  const isEntryExempt = (key, name, relDir) => {
+    const resolved = except[key];
+    if (!resolved || !relDir) return false;
+    for (const [entry, paths] of Object.entries(resolved.entries)) {
+      if (!coversPath(paths, relDir)) continue;
+      let pattern = entryPatterns.get(entry);
+      if (!pattern) {
+        pattern = globToRegExp(entry);
+        entryPatterns.set(entry, pattern);
+      }
+      if (pattern.test(name)) return true;
+    }
+    return false;
   };
 
   return {
     declared,
     isExempt,
+    isEntryExempt,
     isScratchDir(name, relDir) {
-      if (isExempt('scratchDirs', relDir)) return false;
+      if (isExempt('scratchDirs', relDir) || isEntryExempt('scratchDirs', name, relDir)) return false;
       if (BUILT_IN_SCRATCH_DIR.test(name)) return true;
       return scratchGlobs.some((pattern) => pattern.test(name));
     },
     isArchiveDir(name, relDir) {
-      if (isExempt('archiveDirs', relDir)) return false;
+      if (isExempt('archiveDirs', relDir) || isEntryExempt('archiveDirs', name, relDir)) return false;
       if (BUILT_IN_ARCHIVE_DIRS.has(name.toLowerCase())) return true;
       return archiveGlobs.some((pattern) => pattern.test(name));
     },
     isQuarantineDir(name, relDir) {
-      if (isExempt('quarantineDirs', relDir)) return false;
+      if (isExempt('quarantineDirs', relDir) || isEntryExempt('quarantineDirs', name, relDir)) return false;
       if (BUILT_IN_QUARANTINE_DIR.test(name)) return true;
       return quarantineGlobs.some((pattern) => pattern.test(name));
     },
@@ -400,15 +435,25 @@ export function createSettings({ root, configPaths = [] }) {
   // Turn an `except` declaration into paths relative to the audit root, so
   // the matchers can compare them against a directory's path directly. Each
   // path is relative to the configuration file that declares it — the same
-  // rule `extends` follows.
+  // rule `extends` follows. The two forms are kept apart: `all` holds the
+  // whole-key waiver's paths, `entries` maps a declared entry to its paths.
   function resolveExcept(declared, configDirAbs) {
     const raw = declared?.except;
     if (!raw) return undefined;
+    const toRootRel = (reference) => (
+      relative(root, resolve(configDirAbs, reference)).split('\\').join('/').replace(/\/+$/, '')
+    );
     const resolved = {};
-    for (const [key, paths] of Object.entries(raw)) {
-      resolved[key] = paths.map((reference) => (
-        relative(root, resolve(configDirAbs, reference)).split('\\').join('/').replace(/\/+$/, '')
-      ));
+    for (const [key, subValue] of Object.entries(raw)) {
+      if (Array.isArray(subValue)) {
+        resolved[key] = { all: subValue.map(toRootRel), entries: {} };
+      } else if (subValue !== null && typeof subValue === 'object') {
+        const entries = {};
+        for (const [entryName, paths] of Object.entries(subValue)) {
+          entries[entryName] = paths.map(toRootRel);
+        }
+        resolved[key] = { all: [], entries };
+      }
     }
     return resolved;
   }
@@ -500,8 +545,13 @@ export function createSettings({ root, configPaths = [] }) {
         if (key === '$schema' || key === 'extends' || key === 'except') continue;
         declared[key] = value;
       }
-      for (const [key, paths] of Object.entries(entryExcept ?? {})) {
-        except[key] = [...(except[key] ?? []), ...paths];
+      for (const [key, resolved] of Object.entries(entryExcept ?? {})) {
+        const merged = except[key] ?? { all: [], entries: {} };
+        merged.all.push(...resolved.all ?? []);
+        for (const [entryName, paths] of Object.entries(resolved.entries ?? {})) {
+          merged.entries[entryName] = [...(merged.entries[entryName] ?? []), ...paths];
+        }
+        except[key] = merged;
       }
     }
     declared.except = except;

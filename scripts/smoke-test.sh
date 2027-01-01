@@ -1030,6 +1030,81 @@ t_an_invalid_except_is_reported() {
   expect_match "an except that is not an object is reported" '"except" must be an object' "$output"
 }
 
+# --- an exemption can target one entry, not the whole key -------------------
+# Waiving `work` at a path leaves every other scratch name — declared or
+# built-in — active there.
+t_a_per_entry_exemption_waives_only_that_entry() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/legacy/work" "$repo/packages/legacy/shed" "$repo/packages/keep/work"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/shed/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/keep/work/notes.md"
+  printf '{"scratchDirs": ["work", "shed"], "except": {"scratchDirs": {"work": ["packages/legacy"]}}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the waived entry is audited at the exempt path" '\[broken-link\].*packages/legacy/work' "$output"
+  expect_no_match "the other declared entry still applies there" '\[broken-link\].*packages/legacy/shed' "$output"
+  expect_no_match "the waived entry still applies elsewhere" '\[broken-link\].*packages/keep/work' "$output"
+}
+
+t_a_per_entry_exemption_leaves_the_built_ins_active() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/legacy/work" "$repo/packages/legacy/tmp"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/tmp/notes.md"
+  printf '{"scratchDirs": ["work"], "except": {"scratchDirs": {"work": ["packages/legacy"]}}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the waived entry is audited there" '\[broken-link\].*packages/legacy/work' "$output"
+  expect_no_match "the built-in scratch name is still skipped there" '\[broken-link\].*packages/legacy/tmp' "$output"
+}
+
+t_a_per_entry_exemption_works_for_skip_and_dev_dirs() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/a/deps" "$repo/packages/b/deps" "$repo/packages/b/custom-dev"
+  printf '{"name":"y","engines":{"vscode":"^1.90.0"}}\n' > "$repo/packages/b/package.json"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/a/deps/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/b/deps/notes.md"
+  printf 'x\n' > "$repo/packages/b/custom-dev/blob.txt"
+  printf '{"skipDirs": ["deps"], "devDirs": ["custom-dev"], "except": {"skipDirs": {"deps": ["packages/b"]}, "devDirs": {"custom-dev": ["packages/b"]}}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the waived skip entry is audited there" '\[broken-link\].*packages/b/deps' "$output"
+  expect_no_match "the skip entry still applies elsewhere" '\[broken-link\].*packages/a/deps' "$output"
+  expect_no_match "the waived dev entry is not reported there" '\[packaging-exclusion\].*packages/b/' "$output"
+}
+
+t_a_whole_key_and_a_per_entry_exemption_combine() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/a/work" "$repo/packages/b/work" "$repo/packages/keep/work"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/a/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/b/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/keep/work/notes.md"
+  # The root waives the whole convention at packages/a; packages/ waives one
+  # entry at packages/b. Both narrowings apply.
+  printf '{"scratchDirs": ["work"], "except": {"scratchDirs": ["packages/a"]}}\n' > "$repo/.repo-structure-audit.json"
+  printf '{"except": {"scratchDirs": {"work": ["b"]}}}\n' > "$repo/packages/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the whole-key path audits the dir" '\[broken-link\].*packages/a/work' "$output"
+  expect_match "the per-entry path audits the dir too" '\[broken-link\].*packages/b/work' "$output"
+  expect_no_match "elsewhere the entry still applies" '\[broken-link\].*packages/keep/work' "$output"
+}
+
+t_an_invalid_per_entry_exemption_is_reported() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/docs"
+  printf '# Clean\n' > "$repo/README.md"
+  printf '# Index\n' > "$repo/docs/README.md"
+  printf '{"except": {"scratchDirs": {"work": "packages/legacy"}}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo" 2>&1)"
+  expect_match "a per-entry waiver whose paths are not an array is reported" 'except.scratchDirs."work"' "$output"
+}
+
 # --- a repository declares its own conventions ------------------------------
 t_configured_conventions_are_recognised() {
   local repo; repo="$(workdir)/repo"
@@ -1202,6 +1277,11 @@ for test in \
   t_an_excepted_quarantine_dir_is_audited \
   t_an_excepted_dev_dir_is_not_a_developer_dir \
   t_an_invalid_except_is_reported \
+  t_a_per_entry_exemption_waives_only_that_entry \
+  t_a_per_entry_exemption_leaves_the_built_ins_active \
+  t_a_per_entry_exemption_works_for_skip_and_dev_dirs \
+  t_a_whole_key_and_a_per_entry_exemption_combine \
+  t_an_invalid_per_entry_exemption_is_reported \
   t_invalid_configuration_is_reported \
   t_configuration_is_found_in_a_parent_directory \
   t_print_config_reports_the_effective_settings \
