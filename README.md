@@ -80,10 +80,32 @@ defaults suit most projects. A project whose conventions differ declares them in
 built-in list, so `tmp` is still a scratch directory even after you declare `work`. A
 number overrides the built-in value, and `0` disables that check.
 
-**Where the file is found.** The script looks in the audited directory and then upward,
-stopping after the git repository root — so a monorepo declares its conventions once at
-the root and every package inherits them. The nearest file is the only file used; it is
-not merged with a file further up. `--config <path>` names a file explicitly.
+**Where the file is found.** A configuration governs the directory that holds it and
+everything below it. The script looks in the audited directory and then upward, stopping
+after the git repository root — so a monorepo declares its conventions once at the root and
+every package inherits them.
+
+**How the settings are resolved.** Each key is resolved on its own: the nearest
+configuration that mentions a key supplies its value, and a key nobody mentions takes the
+built-in default. A package can therefore state one key of its own and still inherit the
+rest:
+
+```json
+// at the repository root
+{ "scratchDirs": ["work"], "agentDocLimit": 500 }
+```
+
+```json
+// at packages/beta/ — this package's scratch directory is called `scratch`
+{ "scratchDirs": ["scratch"] }
+```
+
+`packages/beta/` then treats `scratch/` as scratch and inherits `agentDocLimit` from the
+root; every other package still treats `work/` as scratch.
+
+`--config <path>` names a file explicitly. It replaces the search above the audited root
+and sits at the outermost layer; configurations inside the tree still apply to the
+packages that declare them, because they are nearer.
 
 **An invalid file is an error.** A misspelled key, a wrong type or a negative threshold
 is reported with the file name and the problem, and the script exits `2` without running

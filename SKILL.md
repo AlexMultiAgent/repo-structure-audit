@@ -67,6 +67,12 @@ node <skill-dir>/scripts/audit-repo.mjs
   directory `work/` and says so, the directory is not a finding. `--print-config` prints
   the conventions in effect; `--config <path>` names a specific file. An invalid
   configuration makes the script exit `2` with a message naming the file and the problem.
+- **A configuration in a subdirectory governs that subdirectory.** A monorepo package can
+  declare its own conventions, and each key is resolved on its own: the nearest
+  configuration that mentions a key supplies its value, and a key nobody mentions takes
+  the built-in default. Before reporting a convention inside a package, look for a
+  configuration file in that package — a directory one package calls scratch may be
+  ordinary in another.
 - The script reads directories, markdown links, backticked path mentions and
   `.vscodeignore` / `.difyignore` files (at the repo root or inside a package directory).
   Agent instruction files are audited too, whichever the harness calls them (`CLAUDE.md`,
