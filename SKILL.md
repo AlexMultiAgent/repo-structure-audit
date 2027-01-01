@@ -60,6 +60,13 @@ node <skill-dir>/scripts/audit-repo.mjs
 
 - Pass another workspace path as the first argument to audit it: `node audit-repo.mjs /path/to/workspace`.
 - Add `--fail` to exit 1 when any `WARN` is reported (for CI).
+- A repository may declare its own conventions in `.repo-structure-audit.json` (found in the
+  audited directory or upward, stopping after the git repository root). The declaration
+  extends the built-in defaults rather than replacing them. **Read that file before
+  reporting a convention the script did not recognise** — if the project calls its scratch
+  directory `work/` and says so, the directory is not a finding. `--print-config` prints
+  the conventions in effect; `--config <path>` names a specific file. An invalid
+  configuration makes the script exit `2` with a message naming the file and the problem.
 - The script reads directories, markdown links, backticked path mentions and
   `.vscodeignore` / `.difyignore` files (at the repo root or inside a package directory).
   Agent instruction files are audited too, whichever the harness calls them (`CLAUDE.md`,
@@ -73,14 +80,14 @@ node <skill-dir>/scripts/audit-repo.mjs
 | Check | WARN means | Typical fix |
 | --- | --- | --- |
 | `root-artifacts` | build output at repo root (`*.vsix`, `*.difypkg`, `*.tgz`, `*.zip`, `*.log`, …) | move to a git-ignored scratch dir (e.g. `tmp/archive/`) — move, do not delete, unless the user says to |
-| `root-docs` | a non-conventional markdown doc at repo root that is **not** named in the root `README.md` or any agent instruction file (the agent instruction files themselves — `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, … — are allowed at the root) | register it in `README.md` / the instruction file, or move under `docs/` (dated research/plan records to `docs/research/`), update references and link from `docs/README.md`; conventional root docs (`README.md`, `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE.md`, `SUPPORT.md`, …) are allowed. A root rulebook such as `CONVENTIONS.md` that the root README or instruction file names is reported as INFO and is intentional — do **not** move it |
+| `root-docs` | a non-conventional markdown doc at repo root that is **not** named in the root `README.md` or any agent instruction file (the agent instruction files themselves — `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, … — are allowed at the root) | register it in `README.md` / the instruction file, or move under `docs/` (dated research/plan records to `docs/<research>/`), update references and link from `docs/README.md`; conventional root docs (`README.md`, `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE.md`, `SUPPORT.md`, …) are allowed. A root rulebook such as `CONVENTIONS.md` that the root README or instruction file names is reported as INFO and is intentional — do **not** move it |
 | `numbered-dir-gap` | numbered top-level folders (`01_…`, `02_…`) skip a number | register the missing stage or renumber, then update the directory map |
 | `unregistered-dir` | a top-level folder is not mentioned in the directory map — checked in numbered workspaces, and in non-numbered document workspaces (no git, Office/PDF documents inside) once the map names a top-level folder; a non-git code snapshot is not a document workspace | add it to the directory map, or move it into a registered/quarantine folder. A name counts as registered only as a **whole path segment**: mentioning "the HTML template engine" does not register a `temp/` folder |
 | `directory-map` | no root `README.md` / agent instruction file directory map while there are ≥3 top-level folders, or ≥2 numbered ones. WARN everywhere except a non-numbered layout inside a git repository (INFO) | create a root `README.md`: one row per top-level folder (what goes in / what does not), plus the root documents and the quarantine/scratch dirs |
 | `root-clutter` (INFO) | ≥10 loose **documents** at the root of a non-git document workspace (the directory map itself and non-document files such as `package.json` are not counted) | run the structure optimization pass (section 3): group them into numbered stage folders |
 | `scratch-dir` | a `tmp/`-style dir (`tmp`, `temp`, `scratch`, `_check_tmp`, `_tmp`) at the root that is not git-ignored (git repo) or not registered in the directory map (non-git workspace); registered/git-ignored ones are INFO | add it to `.gitignore` (and to any package-exclusion list); in a non-git workspace, register it in the directory map or move it into a quarantine dir — never mix regenerable scripts/renders with deliverables |
 | `sync-conflict` | a cloud-drive sync conflict copy (`_conflict_<user>_<ts>`, `*.sync-conflict-*`) outside a quarantine dir; the message says whether it is byte-identical to the sibling original (sha256) or differs. Bare `(1)`/`（2）` suffixes are not matched — they are legitimate names too | byte-identical → move to a dated quarantine dir with hash evidence in its README; differing → keep it in place and ask the user to compare both before removing |
-| `docs-index` | `docs/` holds several markdown files (counted recursively, including top-level `docs/*.md` and subdirectories) but no case-insensitive `docs/README.md` / `docs/INDEX.md` | add an index: one line per subdirectory, linking its entry file and the top-level docs |
+| `docs-index` | `docs/` holds several markdown files (counted recursively, including top-level `docs/*.md` and subdirectories) but no case-insensitive `docs/README.md` / `docs/{README,INDEX}.md` | add an index: one line per subdirectory, linking its entry file and the top-level docs |
 | `agent-doc-size` | any agent instruction file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, …) over 800 lines | move long reference sections (detailed gotchas, measurement history) to `docs/agent-notes/*.md`, keep a one-line rule + link in place |
 | `archive-note` | a directory that **holds historical material** has no `README.md` stating its provenance and how to restore it. A directory qualifies when its name says so (`archive/`, `historical/`, `_cleanup_YYYYMMDD/`, `历史版本/`) or when its contents are marked as superseded — an ordinary `spec/` or `plans/` directory with current content is not an archive and is left alone. The README is what marks the directory as an archive, so any README in a directory that already looks like an archive does the job | add `README.md`: historical only, what was moved and why (provenance: original path, size, hash/byte-equality evidence), restore commands, retention date, and the current sources of truth. A nested plan/archive dir is covered when an ancestor archive dir already has the README (e.g. `docs/archive/README.md` covers `docs/archive/plans/`). Android resource trees (`.../res/drawable/_archived/`) are exempt — aapt2 rejects non-resource files there |
 | `cache-artifacts` | `__pycache__/` or `*.pyc` outside a quarantine/archive dir (git-ignored caches in a git repository are normal developer output and are skipped) | move it to a dated cleanup dir (or delete it — it is regenerable and allowed to be cleaned directly when the project rules say so); do not touch caches inside a quarantine dir that is waiting for its retention period |
@@ -94,7 +101,7 @@ node <skill-dir>/scripts/audit-repo.mjs
 | `inline-path` | a backticked project-relative path (`04_publications/x.md`) in a current doc does not resolve from the repo root, the file's directory, or any package root (`package.json`, `manifest.yaml`, `pyproject.toml`, …). File names with spaces (`03_reports/v2 report 20261218.docx`) and backslash separators are validated too; prose around a path — two paths in one token, a command after it — is not | fix the path; if the line is a historical move/rename note, make it read as history (原位置/原引用/现位置/已并入/现权威为/移入/改为/已迁至/前身 …) or move the record into the archive README, which is skipped automatically. Dated snapshot files/folders (`*_YYYYMMDD.md`, `YYYYMMDD_*.md`, … see `broken-link`) and git-ignored doc trees are skipped too. Code references (`file.py:324`, `file.py:41,47`, `file.py#L324`, `file.py#symbol()`, `file.py::symbol`, `file.py:symbol`) are validated by their file portion; class or member mentions such as `ui/WidgetController` / `src/util.parse` resolve to the matching `.kt`/`.py`/`.ts`/… source file, but a name that already carries a document or source extension names exactly one file (`docs/notes.md` is not `docs/notes.py`). Paths under git-ignored dirs (caches, scratch dirs) are skipped as runtime artifacts; elided paths (`docs/a/.../x.md`) and placeholder templates (`…-YYYY-MM-DD.md`, `…-NNN-…`) are skipped; negated anti-examples (「不要写 `…`」), upstream/external-repository mentions (「移植」/原仓库, a backticked `owner/repo` not rooted at a local top-level folder, a capitalised `Owner/repo`, `github.com/` URLs, `gh api repos/...`) and historical wording (`matched`, `resolved to`, `previously`, `no longer exists`, `removed from`, `不在树里`, `不在本仓库`, `未入库`, `文件不存在`, `已并入`, `已迁至`, `原引用`, … — including a wrapped blockquote paragraph that carries the marker on another line) are skipped |
 | `mixed-line-endings` | a markdown file contains both CRLF and bare LF | normalize to the line ending the project declares for that directory; the finding includes git index/worktree eol state (`i/mixed` means the committed blob itself is mixed — normalize and re-add); skip archived/historical snapshots (they are kept byte-for-byte), and do not mass-normalize authoritative manuscripts without asking |
 | `packaging-exclusion` | a tool/scratch or developer-cache dir (`.claude/`, `tmp/`, `.pytest_cache/`, `.ruff_cache/`, `__pycache__/`, `.venv/`, `htmlcov/`, …) exists in a directory with `.vscodeignore` or `.difyignore` but that file does not exclude it (leading `/`, `**/`, trailing `/**` and `/*` forms are understood; last matching rule wins, so `!tmp/` re-includes `tmp/`; a file-level pattern such as `.claude/settings.local.json` does **not** exclude the whole `.claude/` directory) — or a package that ships as a VS Code extension (`engines.vscode`) or a Dify plugin (`kind: plugin`) has no ignore file at all | add the pattern to the package's ignore file (`.vscodeignore` for a VSIX, `.difyignore` for a `.difypkg`) *and* to the packer's forbidden-path list |
-| `large-markdown` (INFO) | markdown file over 1000 lines | consider splitting, but never split a file that must stay single (e.g. a bilingual Marketplace README); for `TODO.md`/`ROADMAP.md`, archive completed sections under `docs/archive/` and link them instead of deleting history |
+| `large-markdown` (INFO) | markdown file over 1000 lines | consider splitting, but never split a file that must stay single (e.g. a bilingual Marketplace README); for `TODO.md`/`ROADMAP.md`, archive completed sections under `docs/<archive>/` and link them instead of deleting history |
 
 ## 3. Structure optimization pass
 
@@ -133,28 +140,28 @@ directly. Then apply it and update the root `README.md` directory map.
      pointers must follow the original when that file moves.
 
 **Code repositories.** The same idea applies to root artifacts (`root-artifacts` → scratch
-dir or quarantine), root research docs (`root-docs` → `docs/research/` + `docs/README.md`),
+dir or quarantine), root research docs (`root-docs` → `docs/<research>/` + `docs/README.md`),
 and tool dirs that must be excluded from packages (`packaging-exclusion`).
 
 ## 4. Playbook for the common moves
 
-1. **Survey references before moving.** Grep the whole repo for the path (`docs/promotion`,
+1. **Survey references before moving.** Grep the whole repo for the path (`docs/<promotion>`,
    `ARCHITECTURE.md`, `04_publications/…`, …) including tests, CI workflows, scripts and
    metadata files (for example `.bestpractices.json`). Update every hit in the same change.
 2. **Use `git mv`** so history follows the file; update relative links inside moved files. In a
    non-git workspace (e.g. a synced document folder) use a plain move and record a restore
    command in the quarantine README.
-3. **Promotional / marketing content** belongs in `docs/marketing/`, not mixed with contracts or
+3. **Promotional / marketing content** belongs in `docs/<marketing>/`, not mixed with contracts or
    specs.
 4. **Historical plans and specs** get a `README.md` archive note pointing at the current sources of truth:
    the code, the rulebook (the agent instruction file), the architecture overview
-   (`ARCHITECTURE.md`), and `docs/contracts/`. If a plan/spec tree sits under a tool namespace
+   (`ARCHITECTURE.md`), and `docs/<contracts>/`. If a plan/spec tree sits under a tool namespace
    (e.g. `docs/superpowers/`), put the README in the dated `plans/` and `specs/` dirs themselves.
 5. **Splitting an oversized agent doc:** put the full text in `docs/agent-notes/<topic>.md` and
    keep a compact bullet per rule in the instruction file plus one link to the notes file. Do not drop
    actionable rules to save space.
 6. **Root research docs:** move dated research/decision records (e.g. `*_2026-12-08.md`) to
-   `docs/research/` with `git mv`; if they link to each other, keeping them together preserves the
+   `docs/<research>/` with `git mv`; if they link to each other, keeping them together preserves the
    relative links, but links back to root files (`TODO.md`, the instruction file) and to
    `evaluation/` need one more `../..` level. Update backticked path mentions in the
    instruction file, `TODO.md` and READMEs too, not just markdown links.

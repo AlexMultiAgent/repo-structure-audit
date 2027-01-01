@@ -53,6 +53,89 @@ node <skill-dir>/scripts/audit-repo.mjs [repo-root] [--fail]
 
 The script is read-only and needs only Node. `--fail` exits 1 when any warning is reported (for CI).
 
+Two more flags:
+
+```bash
+node <skill-dir>/scripts/audit-repo.mjs --print-config   # print the conventions in effect
+node <skill-dir>/scripts/audit-repo.mjs --config path.json # use a specific configuration file
+```
+
+## Configuration
+
+The script knows a set of conventions: what a temporary directory is called, what an
+archive folder is called, which files hold agent instructions, where the limits are. Those
+defaults suit most projects. A project whose conventions differ declares them in
+`.repo-structure-audit.json` in its repository:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/AlexMultiAgent/repo-structure-audit/main/schema/repo-structure-audit.schema.json",
+  "quarantineDirs": ["quarantine-{date}"],
+  "scratchDirs": ["work", "scratch_area"],
+  "agentDocLimit": 500
+}
+```
+
+**The declaration extends the defaults; it never replaces them.** A list adds to the
+built-in list, so `tmp` is still a scratch directory even after you declare `work`. A
+number overrides the built-in value, and `0` disables that check.
+
+**Where the file is found.** The script looks in the audited directory and then upward,
+stopping after the git repository root — so a monorepo declares its conventions once at
+the root and every package inherits them. The nearest file is the only file used; it is
+not merged with a file further up. `--config <path>` names a file explicitly.
+
+**An invalid file is an error.** A misspelled key, a wrong type or a negative threshold
+is reported with the file name and the problem, and the script exits `2` without running
+any check:
+
+```
+error: invalid configuration in /repo/.repo-structure-audit.json:
+  - unknown key "scratchDir" (did you mean "scratchDirs"?)
+  - "agentDocLimit" must be a non-negative integer, got "500 lines"
+```
+
+### Keys
+
+Directory names are matched against the directory's own name, case-insensitively. File
+keys are matched exactly.
+
+| Key | Kind | Matches | Built-in default |
+| --- | --- | --- | --- |
+| `scratchDirs` | glob | directory name | `tmp`, `temp`, `scratch`, `_tmp`, `临时…`, `暂存…` |
+| `archiveDirs` | glob | directory name | `plan`, `plans`, `spec`, `specs`, `archive`, `archives`, `historical` |
+| `quarantineDirs` | glob | directory name | `_待清理_…`, `_archive_…`, `archived-…` |
+| `devDirs` | exact | directory name | `.claude`, `__pycache__`, `.venv`, `htmlcov`, … |
+| `skipDirs` | exact | directory name | `node_modules`, `dist`, `build`, `target`, … |
+| `outputDirs` | exact | directory name | `dist`, `build`, `out`, `target`, … |
+| `agentDocs` | exact | repository-relative path | `CLAUDE.md`, `AGENTS.md`, `.claude/CLAUDE.md`, … |
+| `rootDocs` | exact | file name | `README.md`, `LICENSE.md`, `CONTRIBUTING.md`, … |
+| `ignoreFiles` | exact | file name | `.vscodeignore`, `.difyignore` |
+| `packageMarkers` | exact | file name | `package.json`, `manifest.yaml`, `pyproject.toml`, … |
+| `documentExtensions` | exact | file extension | `.md`, `.docx`, `.pdf`, … |
+| `agentDocLimit` | integer | lines in an agent instruction file | `800` |
+| `markdownLineLimit` | integer | lines in any markdown file | `1000` |
+| `rootClutterThreshold` | integer | loose documents at the workspace root | `10` |
+
+### Glob syntax
+
+`scratchDirs`, `archiveDirs` and `quarantineDirs` take glob patterns:
+
+| Pattern | Matches |
+| --- | --- |
+| `*` | any run of characters except `/` |
+| `**` | any run of characters, including `/` |
+| `?` | exactly one character |
+| `{date}` | a date: `2026-12-31`, `2026_12_31` or `20261231` |
+
+Everything else is literal. The patterns are anchored at both ends, so `work` matches
+`work` and not `workshop`.
+
+The file is plain JSON: no comments, no trailing commas. A UTF-8 byte-order mark is
+tolerated. The schema is at
+[schema/repo-structure-audit.schema.json](schema/repo-structure-audit.schema.json), so
+editors can complete and validate it.
+
 ## Checks
 
 | Check | What it flags |
@@ -66,7 +149,7 @@ The script is read-only and needs only Node. `--fail` exits 1 when any warning i
 | `numbered-dir-gap` | numbered top-level folders (`01_…`, `02_…`) with a missing number (document workspaces) |
 | `unregistered-dir` | top-level folders not mentioned in the directory map (numbered workspaces; also non-numbered document workspaces once the map names a top-level folder). A name counts only as a whole path segment — "the HTML template engine" does not register a `temp/` folder |
 | `packaging-exclusion` | developer dirs (`.claude/`, `tmp/`, `.pytest_cache/`, `.ruff_cache/`, `__pycache__/`, `.venv/`, `htmlcov/`, …) an extension's `.vscodeignore` or a plugin's `.difyignore` does not exclude (root or package subdirectory; last matching rule wins and `!` negations re-include; a file-level pattern such as `.claude/settings.local.json` does not exclude the whole directory), and a package that ships as a VS Code extension or a Dify plugin but has no ignore file at all |
-| `docs-index` | `docs/` with several markdown files (counted recursively) but no case-insensitive `docs/README.md` / `docs/INDEX.md` index |
+| `docs-index` | `docs/` with several markdown files (counted recursively) but no case-insensitive `docs/README.md` / `docs/{README,INDEX}.md` index |
 | `agent-doc-size` | any agent instruction file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, …) over 800 lines |
 | `archive-note` | a directory that holds historical material (its name says so, or its contents are marked as superseded) without a README stating provenance and how to restore. Any README in a directory that already looks like an archive marks it as one; an ordinary `spec/` or `plans/` directory with current content is not an archive |
 | `cache-artifacts` | regenerated `__pycache__` or `*.pyc` outside a quarantine/archive folder (git-ignored caches are skipped) |
