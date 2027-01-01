@@ -283,7 +283,7 @@ bash scripts/smoke-test.sh
    GitHub release with the changelog section as its notes:
 
    ```bash
-   git tag -a v2.0.1 -m "v2.0.1" && git push origin v2.0.1
+   git tag -a v0.2.1 -m "v0.2.1" && git push origin v0.2.1
    ```
 
 ## License

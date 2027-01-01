@@ -3,7 +3,7 @@ name: Release
 # Cutting a release: bump the version in .claude-plugin/plugin.json, add a
 # CHANGELOG.md section for it, commit, then tag and push the tag:
 #
-#   git tag -a v2.0.1 -m "..." && git push origin v2.0.1
+#   git tag -a v0.2.1 -m "..." && git push origin v0.2.1
 #
 # The workflow verifies that the tag matches plugin.json, runs the checks on
 # the tagged commit, packages it, and publishes a GitHub release with the

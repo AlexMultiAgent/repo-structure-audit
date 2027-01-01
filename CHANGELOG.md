@@ -37,6 +37,10 @@ repository with no configuration file is audited exactly as before.
   agent instruction file is audited for size, links and stale paths.
 - **Test suite.** `scripts/smoke-test.sh` — 171 assertions, running locally and in CI,
   replacing the inline shell in the workflow.
+- **Release workflow.** A `v*` tag push verifies the tag matches `.claude-plugin/plugin.json`,
+  runs the syntax check, the self-audit and the smoke-test suite on the tagged commit,
+  packages the tree as `repo-structure-audit-v<version>.zip`, and publishes the GitHub
+  release with the matching `CHANGELOG.md` section as its notes.
 
 ### Changed
 
