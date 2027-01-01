@@ -145,21 +145,27 @@ function gitRepositoryRoot(root) {
   }
 }
 
-// The configuration files strictly above the audit root, nearest first.
+// The configuration files that apply from outside the audited tree, nearest
+// first.
 //
-// The search stops after the git repository root, so it does not wander into a
-// parent directory that has nothing to do with this project. A file named
-// explicitly replaces the whole search.
+// A file named explicitly replaces the whole search; the flag may name
+// several, in the order they were given (the first wins on a conflict). The
+// search stops after the git repository root, so it does not wander into a
+// parent directory that has nothing to do with this project.
 //
 // The audit root's own configuration is not found here: the tree walk finds
 // it, so it is not loaded twice.
-function findConfigsAbove(root, explicitPath) {
-  if (explicitPath) {
-    const explicit = resolve(explicitPath);
-    if (!existsSync(explicit)) {
-      return { files: [], error: `configuration file does not exist: ${explicit}` };
+function findConfigsAbove(root, explicitPaths) {
+  if (explicitPaths.length > 0) {
+    const files = [];
+    for (const reference of explicitPaths) {
+      const explicit = resolve(reference);
+      if (!existsSync(explicit)) {
+        return { files: [], error: `configuration file does not exist: ${explicit}` };
+      }
+      files.push(explicit);
     }
-    return { files: [explicit], error: null };
+    return { files, error: null };
   }
   const repoRoot = gitRepositoryRoot(root);
   const files = [];
@@ -326,8 +332,8 @@ function buildSettings(declared) {
 // own: the nearest configuration that mentions the key supplies its value,
 // and a key nobody mentions takes the built-in default. A package can
 // therefore state one key of its own and still inherit the rest.
-export function createSettings({ root, configPath = null }) {
-  const above = findConfigsAbove(root, configPath);
+export function createSettings({ root, configPaths = [] }) {
+  const above = findConfigsAbove(root, configPaths);
   if (above.error) return { settings: null, error: above.error };
 
   // The configurations found inside the audited tree, keyed by the directory

@@ -22,20 +22,24 @@ import { CONFIG_FILE_NAME, createSettings } from './settings.mjs';
 const args = process.argv.slice(2);
 const failOnFindings = args.includes('--fail');
 const printConfig = args.includes('--print-config');
-// `--config <path>` names the configuration file explicitly; its value is not
-// the audit root.
-let configPath = null;
-const configIndex = args.indexOf('--config');
-if (configIndex !== -1) {
-  configPath = args[configIndex + 1] ?? null;
-  if (!configPath || configPath.startsWith('--')) {
+// `--config <path>` names a configuration file explicitly; its value is not
+// the audit root. The flag may be given more than once: the files are
+// composed in the order given, and the first one wins on a conflict.
+const configPaths = [];
+const consumed = new Set();
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] !== '--config') continue;
+  const value = args[i + 1];
+  if (!value || value.startsWith('--')) {
     console.error('error: --config needs a path to a configuration file');
     process.exit(2);
   }
+  configPaths.push(value);
+  consumed.add(i);
+  consumed.add(i + 1);
+  i += 1;
 }
-const rootArg = args.find((arg, index) => (
-  !arg.startsWith('--') && !(configIndex !== -1 && index === configIndex + 1)
-));
+const rootArg = args.find((arg, index) => !arg.startsWith('--') && !consumed.has(index));
 const root = resolve(rootArg ?? process.cwd());
 
 if (!existsSync(root) || !statSync(root).isDirectory()) {
@@ -45,7 +49,7 @@ if (!existsSync(root) || !statSync(root).isDirectory()) {
 
 // The conventions the audit uses: the built-in defaults, extended by the
 // repository's own declaration.
-const { settings, error: settingsError } = createSettings({ root, configPath });
+const { settings, error: settingsError } = createSettings({ root, configPaths });
 if (settingsError) {
   console.error(`error: ${settingsError}`);
   process.exit(2);

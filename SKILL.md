@@ -76,6 +76,8 @@ node <skill-dir>/scripts/audit-repo.mjs
 - **A configuration may include another with `extends`.** The path is relative to the
   file that names it; the including file wins over the file it includes. Use it to keep
   conventions shared by several packages in one place rather than repeating them.
+  `extends` may name several files, and `--config` may be given more than once — the
+  files are composed in the order given, and the first one wins where they overlap.
 - The script reads directories, markdown links, backticked path mentions and
   `.vscodeignore` / `.difyignore` files (at the repo root or inside a package directory).
   Agent instruction files are audited too, whichever the harness calls them (`CLAUDE.md`,

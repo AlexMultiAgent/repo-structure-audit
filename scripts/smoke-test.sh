@@ -872,6 +872,84 @@ t_an_include_cycle_is_reported() {
   expect_match "an include cycle is reported" 'cycle' "$output"
 }
 
+# --- the configuration is composed from several files ----------------------
+t_two_included_files_are_composed() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/config" "$repo/packages/beta/work" "$repo/packages/alpha"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/work/notes.md"
+  for i in $(seq 1 900); do printf 'line %s\n' "$i"; done > "$repo/packages/beta/CLAUDE.md"
+  for i in $(seq 1 900); do printf 'line %s\n' "$i"; done > "$repo/packages/alpha/CLAUDE.md"
+  # Two independent sources, each carrying one convention. A limit that is
+  # higher than the built-in one is what makes the second source observable.
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/config/team.json"
+  printf '{"agentDocLimit": 2000}\n' > "$repo/config/product.json"
+  printf '{"extends": ["../../config/team.json", "../../config/product.json"]}\n' > "$repo/packages/beta/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_no_match "the first source's convention applies" '\[broken-link\].*packages/beta/work' "$output"
+  expect_no_match "the second source's convention applies" '\[agent-doc-size\].*packages/beta/CLAUDE.md' "$output"
+  # A package that does not include them keeps the built-in limit.
+  expect_match "a package that does not include them keeps the built-in limit" '\[agent-doc-size\].*packages/alpha/CLAUDE.md' "$output"
+}
+
+t_the_first_included_file_wins_over_the_later_one() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/config" "$repo/packages/beta/work" "$repo/packages/beta/shed"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/shed/notes.md"
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/config/team.json"
+  printf '{"scratchDirs": ["shed"]}\n' > "$repo/config/product.json"
+  printf '{"extends": ["../../config/team.json", "../../config/product.json"]}\n' > "$repo/packages/beta/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_no_match "the first named file's convention wins" '\[broken-link\].*packages/beta/work' "$output"
+  expect_match "the later file's convention does not apply" '\[broken-link\].*packages/beta/shed' "$output"
+}
+
+t_an_included_file_can_include_another() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/config" "$repo/packages/beta/deep"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/deep/notes.md"
+  printf '{"scratchDirs": ["deep"]}\n' > "$repo/config/base.json"
+  printf '{"extends": ["base.json"]}\n' > "$repo/config/team.json"
+  printf '{"extends": ["../../config/team.json"]}\n' > "$repo/packages/beta/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_no_match "a file included through another applies" '\[broken-link\].*packages/beta/deep' "$output"
+}
+
+# --- the configuration is composed from several --config files --------------
+t_the_config_flag_can_be_given_more_than_once() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/beta/work"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/work/notes.md"
+  for i in $(seq 1 900); do printf 'line %s\n' "$i"; done > "$repo/packages/beta/CLAUDE.md"
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/a.json"
+  printf '{"agentDocLimit": 2000}\n' > "$repo/b.json"
+  local output; output="$(node "$AUDIT" "$repo" --config "$repo/a.json" --config "$repo/b.json")"
+  expect_no_match "the first named file applies" '\[broken-link\].*packages/beta/work' "$output"
+  expect_no_match "the second named file applies too" '\[agent-doc-size\].*packages/beta/CLAUDE.md' "$output"
+}
+
+t_the_first_config_flag_wins() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/beta/work" "$repo/packages/beta/shed"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/shed/notes.md"
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/a.json"
+  printf '{"scratchDirs": ["shed"]}\n' > "$repo/b.json"
+  local output; output="$(node "$AUDIT" "$repo" --config "$repo/a.json" --config "$repo/b.json")"
+  expect_no_match "the first --config wins" '\[broken-link\].*packages/beta/work' "$output"
+  expect_match "the later --config does not apply" '\[broken-link\].*packages/beta/shed' "$output"
+}
+
 # --- a repository declares its own conventions ------------------------------
 t_configured_conventions_are_recognised() {
   local repo; repo="$(workdir)/repo"
@@ -1033,6 +1111,11 @@ for test in \
   t_the_including_file_wins_over_the_included_one \
   t_a_broken_include_is_reported \
   t_an_include_cycle_is_reported \
+  t_two_included_files_are_composed \
+  t_the_first_included_file_wins_over_the_later_one \
+  t_an_included_file_can_include_another \
+  t_the_config_flag_can_be_given_more_than_once \
+  t_the_first_config_flag_wins \
   t_invalid_configuration_is_reported \
   t_configuration_is_found_in_a_parent_directory \
   t_print_config_reports_the_effective_settings \

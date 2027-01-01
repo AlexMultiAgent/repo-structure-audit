@@ -120,6 +120,15 @@ The path is relative to the configuration file that names it. The including file
 the file it includes, the first file named wins over the later ones, and a file that
 includes itself — directly or through another file — is reported rather than followed.
 
+**Composing several sources.** `extends` may name several files, and `--config` may be
+given more than once. The files are composed in the order given, each key resolved
+independently: a team-wide file and a product-wide file can each carry their own keys, and
+the first file named wins where they overlap:
+
+```bash
+node audit-repo.mjs . --config config/team.json --config config/product.json
+```
+
 `--config <path>` names a file explicitly. It replaces the search above the audited root
 and sits at the outermost layer; configurations inside the tree still apply to the
 packages that declare them, because they are nearer.
