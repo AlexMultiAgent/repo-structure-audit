@@ -274,6 +274,18 @@ suite that runs the same way locally and in CI:
 bash scripts/smoke-test.sh
 ```
 
+### Releasing
+
+1. Bump the version in `.claude-plugin/plugin.json`.
+2. Add a section for it to `CHANGELOG.md`.
+3. Commit, then tag and push the tag — the release workflow verifies the tag matches
+   `plugin.json`, runs the checks on the tagged commit, packages it, and publishes the
+   GitHub release with the changelog section as its notes:
+
+   ```bash
+   git tag -a v2.0.1 -m "v2.0.1" && git push origin v2.0.1
+   ```
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

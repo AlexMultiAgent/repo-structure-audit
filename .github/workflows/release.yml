@@ -1,0 +1,88 @@
+name: Release
+
+# Cutting a release: bump the version in .claude-plugin/plugin.json, add a
+# CHANGELOG.md section for it, commit, then tag and push the tag:
+#
+#   git tag -a v2.0.1 -m "..." && git push origin v2.0.1
+#
+# The workflow verifies that the tag matches plugin.json, runs the checks on
+# the tagged commit, packages it, and publishes a GitHub release with the
+# changelog section as its notes. Re-cutting the same version: delete the
+# release and the tag, then push the tag again.
+
+permissions:
+  contents: write
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    name: Verify, package and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Verify the tag matches plugin.json
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="$(node -p "require('./.claude-plugin/plugin.json').version")"
+          echo "tag ${tag} vs plugin.json ${version}"
+          if [ "v${version}" != "${tag}" ]; then
+            echo "::error::the tag ${tag} does not match the plugin.json version ${version}"
+            exit 1
+          fi
+
+      - name: Syntax check
+        run: node --check scripts/audit-repo.mjs && node --check scripts/settings.mjs
+
+      - name: Audit this repository
+        run: node scripts/audit-repo.mjs . --fail
+
+      - name: Smoke tests
+        run: bash scripts/smoke-test.sh
+
+      - name: Package the tagged tree
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          git archive --format=zip --prefix="repo-structure-audit-${tag#v}/" \
+            -o "repo-structure-audit-${tag}.zip" HEAD
+
+      - name: Extract the release notes
+        id: extract-notes
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          notes_file="${RUNNER_TEMP}/notes.md"
+          if awk -v pat="## ${version}" '
+            index($0, pat) == 1 { found = 1; next }
+            /^## / && found { exit }
+            found { print }
+          ' CHANGELOG.md > "${notes_file}" && [ -s "${notes_file}" ]; then
+            echo "using the CHANGELOG.md section for ${version}"
+          else
+            echo "no CHANGELOG.md section for ${version}; the release will use generated notes" > "${notes_file}"
+          fi
+          echo "notes_file=${notes_file}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          zip="repo-structure-audit-${tag}.zip"
+          notes_file="${{ steps.extract-notes.outputs.notes_file }}"
+          if gh release view "${tag}" > /dev/null 2>&1; then
+            echo "release ${tag} exists; replacing its assets"
+            gh release upload "${tag}" "${zip}" --clobber
+          else
+            gh release create "${tag}" "${zip}" \
+              --title "${tag}" \
+              --notes-file "${notes_file}"
+          fi
