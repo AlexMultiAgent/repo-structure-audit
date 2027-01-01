@@ -766,6 +766,59 @@ t_dify_plugin_manifest_detection() {
   expect_no_match "a manifest mentioning plugins is not a plugin" '\[packaging-exclusion\]' "$output"
 }
 
+# --- a package declares its own conventions ---------------------------------
+# A directory a package calls scratch is skipped by the audit; one it does not
+# call scratch is audited. A broken link inside shows which happened.
+t_package_conventions_are_scoped_to_the_package() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/alpha/work" "$repo/packages/beta/work"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/alpha/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/work/notes.md"
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/packages/alpha/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_no_match "the package's own scratch dir is skipped" '\[broken-link\].*packages/alpha/work' "$output"
+  expect_match "a sibling that does not call it scratch is audited" '\[broken-link\].*packages/beta/work' "$output"
+}
+
+t_a_package_inherits_the_keys_it_does_not_mention() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/alpha/work"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  for i in $(seq 1 900); do printf 'line %s\n' "$i"; done > "$repo/packages/alpha/CLAUDE.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/alpha/work/notes.md"
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/.repo-structure-audit.json"
+  printf '{"agentDocLimit": 500}\n' > "$repo/packages/alpha/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the package's own limit applies" '\[agent-doc-size\].*packages/alpha/CLAUDE.md' "$output"
+  # The package mentions only one key, so it inherits the repository's others:
+  # `work` is still a scratch directory there, and is not audited.
+  expect_no_match "the inherited scratch dir is still skipped" '\[broken-link\].*packages/alpha/work' "$output"
+}
+
+t_an_invalid_package_configuration_names_its_own_path() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/alpha"
+  printf '# Clean\n' > "$repo/README.md"
+  printf '{"scratchDir": ["work"]}\n' > "$repo/packages/alpha/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo" 2>&1)"
+  expect_match "the invalid file is named" 'packages.alpha.*repo-structure-audit' "$output"
+  expect_match "the problem is reported" 'unknown key "scratchDir"' "$output"
+}
+
+t_a_package_configuration_does_not_leak_into_a_sibling() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/alpha" "$repo/packages/beta/work"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/work/notes.md"
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/packages/alpha/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "a sibling does not inherit the package's scratch dir" '\[broken-link\].*packages/beta/work' "$output"
+}
+
 # --- a repository declares its own conventions ------------------------------
 t_configured_conventions_are_recognised() {
   local repo; repo="$(workdir)/repo"
@@ -919,6 +972,10 @@ for test in \
   t_parent_relative_paths_are_ignored \
   t_dify_plugin_manifest_detection \
   t_configured_conventions_are_recognised \
+  t_package_conventions_are_scoped_to_the_package \
+  t_a_package_inherits_the_keys_it_does_not_mention \
+  t_an_invalid_package_configuration_names_its_own_path \
+  t_a_package_configuration_does_not_leak_into_a_sibling \
   t_invalid_configuration_is_reported \
   t_configuration_is_found_in_a_parent_directory \
   t_print_config_reports_the_effective_settings \

@@ -144,28 +144,31 @@ function gitRepositoryRoot(root) {
   }
 }
 
-// The configuration file to use: the one named explicitly, or the nearest one
-// at or above the audit root. The nearest wins; it is not merged with a file
-// further up.
-function findConfigFile(root, explicitPath) {
+// The configuration files at or above the audit root, nearest first.
+//
+// The search stops after the git repository root, so it does not wander into a
+// parent directory that has nothing to do with this project. A file named
+// explicitly replaces the whole search.
+function findConfigsAbove(root, explicitPath) {
   if (explicitPath) {
     const explicit = resolve(explicitPath);
     if (!existsSync(explicit)) {
-      return { path: null, error: `configuration file does not exist: ${explicit}` };
+      return { files: [], error: `configuration file does not exist: ${explicit}` };
     }
-    return { path: explicit };
+    return { files: [explicit], error: null };
   }
   const repoRoot = gitRepositoryRoot(root);
+  const files = [];
   let dir = resolve(root);
   for (;;) {
     const candidate = join(dir, CONFIG_FILE_NAME);
-    if (existsSync(candidate) && statSync(candidate).isFile()) return { path: candidate };
+    if (existsSync(candidate) && statSync(candidate).isFile()) files.push(candidate);
     if (repoRoot && dir === repoRoot) break;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return { path: null };
+  return { files, error: null };
 }
 
 // --- validation -------------------------------------------------------------
@@ -242,35 +245,30 @@ function validateConfig(config) {
 
 // --- the settings -----------------------------------------------------------
 
-// Read the configuration file and merge it with the built-in conventions.
-export function createSettings({ root, configPath = null }) {
-  const found = findConfigFile(root, configPath);
-  if (found.error) return { settings: null, error: found.error };
-
-  let declared = {};
-  if (found.path) {
-    let text;
-    try {
-      text = readFileSync(found.path, 'utf8');
-    } catch (error) {
-      return { settings: null, error: `cannot read ${found.path}: ${error.message}` };
-    }
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-    try {
-      declared = JSON.parse(text);
-    } catch (error) {
-      return { settings: null, error: `invalid JSON in ${found.path}: ${error.message}` };
-    }
-    const problems = validateConfig(declared);
-    if (problems.length > 0) {
-      const lines = problems.map((problem) => `  - ${problem}`);
-      return {
-        settings: null,
-        error: `invalid configuration in ${found.path}:\n${lines.join('\n')}`,
-      };
-    }
+// Read one configuration file. Returns the declared values, or the problems
+// that make the file unusable.
+function readConfigFile(path) {
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    return { declared: null, problems: [`cannot read the file: ${error.message}`] };
   }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return { declared: null, problems: [`invalid JSON: ${error.message}`] };
+  }
+  const problems = validateConfig(parsed);
+  if (problems.length > 0) return { declared: null, problems };
+  return { declared: parsed, problems: [] };
+}
 
+// The settings built from a set of declared values: the built-in defaults
+// with the declaration laid over them.
+function buildSettings(declared) {
   const globs = (key) => (declared[key] ?? []).map(globToRegExp);
   const list = (key, builtIn) => [...builtIn, ...(declared[key] ?? [])];
   const number = (key, builtIn) => (declared[key] ?? builtIn);
@@ -284,10 +282,8 @@ export function createSettings({ root, configPath = null }) {
     list('documentExtensions', BUILT_IN_DOCUMENT_EXTENSIONS).map((ext) => ext.toLowerCase()),
   );
 
-  const settings = {
-    configPath: found.path,
-    config: declared,
-
+  return {
+    declared,
     isScratchDir(name) {
       if (BUILT_IN_SCRATCH_DIR.test(name)) return true;
       return scratchGlobs.some((pattern) => pattern.test(name));
@@ -316,6 +312,104 @@ export function createSettings({ root, configPath = null }) {
     agentDocLimit: number('agentDocLimit', BUILT_IN_AGENT_DOC_LIMIT),
     markdownLineLimit: number('markdownLineLimit', BUILT_IN_MARKDOWN_LINE_LIMIT),
     rootClutterThreshold: number('rootClutterThreshold', BUILT_IN_ROOT_CLUTTER_THRESHOLD),
+  };
+}
+
+// The conventions the audit uses.
+//
+// A configuration file governs the directory that holds it and everything
+// below. When several configurations could apply, each key is resolved on its
+// own: the nearest configuration that mentions the key supplies its value,
+// and a key nobody mentions takes the built-in default. A package can
+// therefore state one key of its own and still inherit the rest.
+export function createSettings({ root, configPath = null }) {
+  const above = findConfigsAbove(root, configPath);
+  if (above.error) return { settings: null, error: above.error };
+
+  // The configurations found inside the audited tree, keyed by the directory
+  // that holds them (relative to the audit root, '' for the root itself).
+  const configByDir = new Map();
+  // The configurations at or above the audit root, nearest first.
+  const outerConfigs = [];
+  for (const path of above.files) {
+    const { declared, problems } = readConfigFile(path);
+    if (problems.length > 0) {
+      const lines = problems.map((problem) => `  - ${problem}`);
+      return {
+        settings: null,
+        error: `invalid configuration in ${path}:\n${lines.join('\n')}`,
+      };
+    }
+    outerConfigs.push(declared);
+  }
+
+  // The configurations that apply to a directory: the ones found inside the
+  // tree from the directory upward, then the ones above the audit root.
+  function chainFor(dirRelPath) {
+    const chain = [];
+    let dir = dirRelPath;
+    for (;;) {
+      const found = configByDir.get(dir);
+      if (found) chain.push(found);
+      if (dir === '') break;
+      const slash = dir.lastIndexOf('/');
+      dir = slash === -1 ? '' : dir.slice(0, slash);
+    }
+    for (const declared of outerConfigs) chain.push(declared);
+    return chain;
+  }
+
+  // Merge a chain of configurations: for each key, the nearest one that
+  // mentions it wins.
+  function resolve(chain) {
+    const declared = {};
+    // The chain is nearest first, so walk it backwards: the further
+    // configurations are laid down first and the nearer ones overwrite them.
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      for (const [key, value] of Object.entries(chain[i])) {
+        if (key === '$schema') continue;
+        declared[key] = value;
+      }
+    }
+    return declared;
+  }
+
+  const cache = new Map();
+  function settingsAt(dirRelPath) {
+    if (cache.has(dirRelPath)) return cache.get(dirRelPath);
+    const resolved = buildSettings(resolve(chainFor(dirRelPath)));
+    cache.set(dirRelPath, resolved);
+    return resolved;
+  }
+
+  const settings = {
+    // The invalid configurations found inside the audited tree. Each names its
+    // own file, so the user knows which one to fix.
+    configErrors: [],
+    // The configuration files that were found, for --print-config.
+    configPaths: [...above.files],
+
+    // Record the configuration file in a directory. An invalid one is
+    // reported with its own path rather than aborting the whole audit here:
+    // the walk has not finished, so the file may still turn out to be in a
+    // directory the audit does not cover.
+    registerConfig(dirRelPath, filePath) {
+      const { declared, problems } = readConfigFile(filePath);
+      if (problems.length > 0) {
+        settings.configErrors.push({ path: filePath, problems });
+        return;
+      }
+      configByDir.set(dirRelPath, declared);
+      settings.configPaths.push(filePath);
+      // The settings of this directory and of every directory below it change.
+      cache.clear();
+    },
+
+    settingsAt,
+    // The settings in force for the contents of the audited root.
+    get rootSettings() {
+      return settingsAt('');
+    },
   };
   return { settings, error: null };
 }

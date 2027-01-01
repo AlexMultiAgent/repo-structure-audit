@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
-import { createSettings } from './settings.mjs';
+import { CONFIG_FILE_NAME, createSettings } from './settings.mjs';
 
 const args = process.argv.slice(2);
 const failOnFindings = args.includes('--fail');
@@ -51,22 +51,23 @@ if (settingsError) {
   process.exit(2);
 }
 if (printConfig) {
+  const root = settings.rootSettings;
   console.log(JSON.stringify({
-    configPath: settings.configPath,
-    scratchDirs: settings.config.scratchDirs ?? [],
-    archiveDirs: settings.config.archiveDirs ?? [],
-    quarantineDirs: settings.config.quarantineDirs ?? [],
-    devDirs: settings.config.devDirs ?? [],
-    skipDirs: settings.config.skipDirs ?? [],
-    outputDirs: settings.config.outputDirs ?? [],
-    agentDocs: settings.config.agentDocs ?? [],
-    rootDocs: settings.config.rootDocs ?? [],
-    ignoreFiles: settings.config.ignoreFiles ?? [],
-    packageMarkers: settings.config.packageMarkers ?? [],
-    documentExtensions: settings.config.documentExtensions ?? [],
-    agentDocLimit: settings.agentDocLimit,
-    markdownLineLimit: settings.markdownLineLimit,
-    rootClutterThreshold: settings.rootClutterThreshold,
+    configPaths: settings.configPaths,
+    scratchDirs: root.declared.scratchDirs ?? [],
+    archiveDirs: root.declared.archiveDirs ?? [],
+    quarantineDirs: root.declared.quarantineDirs ?? [],
+    devDirs: root.declared.devDirs ?? [],
+    skipDirs: root.declared.skipDirs ?? [],
+    outputDirs: root.declared.outputDirs ?? [],
+    agentDocs: root.declared.agentDocs ?? [],
+    rootDocs: root.declared.rootDocs ?? [],
+    ignoreFiles: root.declared.ignoreFiles ?? [],
+    packageMarkers: root.declared.packageMarkers ?? [],
+    documentExtensions: root.declared.documentExtensions ?? [],
+    agentDocLimit: root.agentDocLimit,
+    markdownLineLimit: root.markdownLineLimit,
+    rootClutterThreshold: root.rootClutterThreshold,
   }, null, 2));
   process.exit(0);
 }
@@ -167,23 +168,31 @@ function add(level, check, message, path) {
   findings.push({ level, check, message, path });
 }
 
-function shouldSkipDir(name) {
-  return settings.skipDirs.has(name) || name.startsWith('.') || settings.isScratchDir(name);
+function shouldSkipDir(name, inForce) {
+  return inForce.skipDirs.has(name) || name.startsWith('.') || inForce.isScratchDir(name);
 }
 
-function walk(dir, out = [], dirs = null) {
+// Walk the tree, registering the configuration file each directory holds.
+//
+// A configuration governs the directory that holds it and everything below,
+// so the settings in force follow the tree. `relPath` is the directory's path
+// relative to the audit root ('' for the root itself).
+function walk(dir, out = [], dirs = null, relPath = '') {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return out;
   }
+  const configEntry = entries.find((entry) => entry.isFile() && entry.name === CONFIG_FILE_NAME);
+  if (configEntry) settings.registerConfig(relPath, join(dir, configEntry.name));
+  const inForce = settings.settingsAt(relPath);
   for (const entry of entries) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!shouldSkipDir(entry.name)) {
+      if (!shouldSkipDir(entry.name, inForce)) {
         if (dirs) dirs.push(full);
-        walk(full, out, dirs);
+        walk(full, out, dirs, relPath ? `${relPath}/${entry.name}` : entry.name);
       }
     } else if (entry.isFile()) {
       out.push(full);
@@ -377,12 +386,22 @@ function gitEolInfo(relPath) {
 // collects both.
 const allDirs = [];
 const allFiles = walk(root, [], allDirs);
+// A configuration file inside the tree that cannot be used is reported with
+// its own path, before any check runs: the user needs to know which file to
+// fix.
+if (settings.configErrors.length > 0) {
+  const sections = settings.configErrors.map(({ path, problems }) => (
+    `invalid configuration in ${path}:\n${problems.map((problem) => `  - ${problem}`).join('\n')}`
+  ));
+  console.error(`error: ${sections.join('\n')}`);
+  process.exit(2);
+}
 // The directory walk skips hidden directories, but the agent instruction
 // files inside them are read by coding agents — include them explicitly so
 // size, link and stale-path checks cover them too. A file the walk already
 // found is not added twice.
 const seenFiles = new Set(allFiles);
-for (const relPath of settings.hiddenAgentDocs) {
+for (const relPath of settings.rootSettings.hiddenAgentDocs) {
   const full = join(root, relPath);
   if (existsSync(full) && statSync(full).isFile() && !seenFiles.has(full)) {
     seenFiles.add(full);
@@ -392,7 +411,9 @@ for (const relPath of settings.hiddenAgentDocs) {
 const rootEntries = readdirSync(root, { withFileTypes: true });
 const NON_PROJECT_DIR = /^(__pycache__|__MACOSX)$/i;
 const topDirs = rootEntries
-  .filter((entry) => entry.isDirectory() && !shouldSkipDir(entry.name) && !NON_PROJECT_DIR.test(entry.name))
+  .filter((entry) => entry.isDirectory()
+    && !shouldSkipDir(entry.name, settings.rootSettings)
+    && !NON_PROJECT_DIR.test(entry.name))
   .map((entry) => entry.name);
 
 // Resolve every ignore question in a single `git check-ignore` call. The
@@ -403,7 +424,7 @@ loadIgnoreRules([
   ...allDirs.map(rel),
   ...rootEntries.filter((entry) => entry.isDirectory()).map((entry) => entry.name),
 ]);
-const rootIndexText = settings.rootIndexNames
+const rootIndexText = settings.rootSettings.rootIndexNames
   .map((name) => join(root, name))
   .filter((file) => existsSync(file))
   .map((file) => readFileSync(file, 'utf8'))
@@ -437,8 +458,9 @@ function mentionsPath(text, name) {
 // docs often cite paths relative to a package root (e.g. `scripts/package.py`
 // under packages/plugin/) rather than to the repository root.
 const packageRoots = new Set([root]);
-function collectPackageRoots(dir) {
-  if (dir !== root && [...settings.packageMarkerNames].some((marker) => existsSync(join(dir, marker)))) {
+function collectPackageRoots(dir, relPath = '') {
+  const inForce = settings.settingsAt(relPath);
+  if (dir !== root && [...inForce.packageMarkerNames].some((marker) => existsSync(join(dir, marker)))) {
     packageRoots.add(dir);
   }
   let entries;
@@ -448,8 +470,8 @@ function collectPackageRoots(dir) {
     return;
   }
   for (const entry of entries) {
-    if (!entry.isDirectory() || shouldSkipDir(entry.name)) continue;
-    collectPackageRoots(join(dir, entry.name));
+    if (!entry.isDirectory() || shouldSkipDir(entry.name, inForce)) continue;
+    collectPackageRoots(join(dir, entry.name), relPath ? `${relPath}/${entry.name}` : entry.name);
   }
 }
 collectPackageRoots(root);
@@ -460,7 +482,7 @@ for (const entry of rootEntries) {
   if (entry.isFile() && ARTIFACT_FILE.test(entry.name)) {
     add('WARN', 'root-artifacts', `build artifact at repo root: ${relPath} (move to a git-ignored scratch dir or delete)`, relPath);
   }
-  if (entry.isDirectory() && settings.isScratchDir(entry.name)) {
+  if (entry.isDirectory() && settings.rootSettings.isScratchDir(entry.name)) {
     if (isGitIgnored(relPath)) {
       add('INFO', 'scratch-dir', `scratch directory at repo root (git-ignored): ${relPath}/`, relPath);
     } else if (!isInGitRepo() && mentionsPath(rootIndexText, entry.name)) {
@@ -471,7 +493,7 @@ for (const entry of rootEntries) {
       add('WARN', 'scratch-dir', `scratch directory at repo root is not git-ignored: ${relPath}/`, relPath);
     }
   }
-  if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && !settings.rootDocNames.has(entry.name.toLowerCase())) {
+  if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && !settings.rootSettings.rootDocNames.has(entry.name.toLowerCase())) {
     // A root-level rulebook / guide that the root README or CLAUDE.md itself
     // names (e.g. CONVENTIONS.md) is intentional: allow it as registered.
     if (mentionsPath(rootIndexText, entry.name)) {
@@ -542,14 +564,14 @@ if ((topDirs.length >= 3 || numberedDirs.length >= 2) && rootIndexText.trim() ==
 // documents" and grouping them into stage folders makes no sense.
 if (!isInGitRepo()) {
   // The directory map itself (README.md, CLAUDE.md, …) is not a loose document.
-  const rootIndexBasenames = new Set(settings.rootIndexNames.map((name) => basename(name).toLowerCase()));
+  const rootIndexBasenames = new Set(settings.rootSettings.rootIndexNames.map((name) => basename(name).toLowerCase()));
   const loose = rootEntries.filter(
     (entry) => entry.isFile()
       && !entry.name.startsWith('.')
       && !rootIndexBasenames.has(entry.name.toLowerCase())
-      && settings.documentExtensions.has(extname(entry.name).toLowerCase()),
+      && settings.rootSettings.documentExtensions.has(extname(entry.name).toLowerCase()),
   ).length;
-  if (settings.rootClutterThreshold > 0 && loose >= settings.rootClutterThreshold) {
+  if (settings.rootSettings.rootClutterThreshold > 0 && loose >= settings.rootSettings.rootClutterThreshold) {
     add('INFO', 'root-clutter', `${loose} loose documents at the root of a non-git document workspace; consider grouping them into stage folders (see the structure optimization pass)`, '.');
   }
 }
@@ -561,6 +583,8 @@ if (!isInGitRepo()) {
 function checkIgnoreFile(ignorePath) {
   const pkgDir = dirname(ignorePath);
   const ignoreName = basename(ignorePath);
+  // A package's own conventions govern the directories it ships.
+  const inForce = settings.settingsAt(rel(pkgDir));
   const ignoreRules = readFileSync(ignorePath, 'utf8')
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -592,7 +616,7 @@ function checkIgnoreFile(ignorePath) {
     }
     return ignored;
   };
-  for (const dirName of settings.devDirs) {
+  for (const dirName of inForce.devDirs) {
     const full = join(pkgDir, dirName);
     let isDir = false;
     try {
@@ -614,13 +638,16 @@ function checkIgnoreFile(ignorePath) {
   }
 }
 for (const file of allFiles) {
-  if (settings.ignoreFileNames.has(basename(file))) checkIgnoreFile(file);
+  const inForce = settings.settingsAt(rel(dirname(file)));
+  if (inForce.ignoreFileNames.has(basename(file))) checkIgnoreFile(file);
 }
 // A package directory that holds developer directories but no ignore file at
 // all ships every one of them. The packer needs the ignore file to exist
 // before it can exclude anything.
 const ignoreFileDirs = new Set(
-  allFiles.filter((file) => settings.ignoreFileNames.has(basename(file))).map((file) => dirname(file)),
+  allFiles
+    .filter((file) => settings.settingsAt(rel(dirname(file))).ignoreFileNames.has(basename(file)))
+    .map((file) => dirname(file)),
 );
 // A package that actually ships as an extension or a plugin: a VS Code
 // extension declares `engines.vscode`, a Dify plugin declares `kind: plugin`.
@@ -651,7 +678,7 @@ function isShippablePackage(pkgDir) {
 for (const pkgDir of packageRoots) {
   if (ignoreFileDirs.has(pkgDir)) continue;
   if (!isShippablePackage(pkgDir)) continue;
-  const leaked = settings.devDirs.filter((dirName) => {
+  const leaked = settings.settingsAt(rel(pkgDir)).devDirs.filter((dirName) => {
     const full = join(pkgDir, dirName);
     try {
       return existsSync(full) && statSync(full).isDirectory();
@@ -691,11 +718,12 @@ if (existsSync(docsDir)) {
 // a package subdirectory), whatever the harness calls it.
 for (const file of allFiles) {
   const name = basename(file).toLowerCase();
-  if (!settings.agentDocNames.has(name)) continue;
+  const inForce = settings.settingsAt(rel(dirname(file)));
+  if (!inForce.agentDocNames.has(name)) continue;
   const lines = linesOf(file);
-  if (settings.agentDocLimit > 0 && lines > settings.agentDocLimit) {
+  if (inForce.agentDocLimit > 0 && lines > inForce.agentDocLimit) {
     const relPath = rel(file);
-    add('WARN', 'agent-doc-size', `${relPath} is ${lines} lines (> ${settings.agentDocLimit}); move long detail to docs/ and link`, relPath);
+    add('WARN', 'agent-doc-size', `${relPath} is ${lines} lines (> ${inForce.agentDocLimit}); move long detail to docs/ and link`, relPath);
   }
 }
 
@@ -779,8 +807,12 @@ function isAndroidResourceDir(full) {
 // when the files inside it are marked as superseded. A dated file alone is
 // not evidence: a `plans/` directory of current, dated plans is a working
 // directory, not an archive.
-function holdsHistoricalMaterial(full, name) {
-  if (settings.isQuarantineDir(name)) return true;
+//
+// The conventions in force for the directory's *parent* decide whether the
+// directory itself is an archive: a directory's own configuration governs its
+// contents, not its own name.
+function holdsHistoricalMaterial(full, name, inForce) {
+  if (inForce.isQuarantineDir(name)) return true;
   if (HISTORICAL_NAME.test(name)) return true;
   const files = walk(full);
   return files.some((file) => OLD_FILE_NAME.test(basename(file)));
@@ -807,11 +839,12 @@ for (const dir of [root, ...allDirs]) {
     const relDirWithSlash = relDir + '/';
     add('INFO', 'empty-dir', `empty directory: ${relDirWithSlash} (left over after its contents were moved? remove it, or document why it is kept)`, relDirWithSlash);
   }
+  const inForce = settings.settingsAt(relDir);
   for (const entry of entries) {
-    if (!entry.isDirectory() || shouldSkipDir(entry.name)) continue;
+    if (!entry.isDirectory() || shouldSkipDir(entry.name, inForce)) continue;
     const full = join(dir, entry.name);
-    const isQuarantine = settings.isQuarantineDir(entry.name);
-    if ((isQuarantine || settings.isArchiveDir(entry.name)) && holdsHistoricalMaterial(full, entry.name)
+    const isQuarantine = inForce.isQuarantineDir(entry.name);
+    if ((isQuarantine || inForce.isArchiveDir(entry.name)) && holdsHistoricalMaterial(full, entry.name, inForce)
         && !isAndroidResourceDir(full)) {
       registerArchiveDir(full, isQuarantine);
     }
@@ -849,7 +882,7 @@ function looksLikePathLiteral(value) {
 // A literal that names a file the project is expected to have: it is
 // project-relative, has a directory component, and is a bare path — not
 // prose that happens to end in a file name ("Source: app/…/strings.xml").
-function isProjectPathLiteral(value) {
+function isProjectPathLiteral(value, inForce) {
   const normalized = value.replace(/^\.\//, '');
   if (normalized.startsWith('/')) return false; // absolute path outside the project
   const segments = normalized.split('/');
@@ -857,7 +890,7 @@ function isProjectPathLiteral(value) {
   // A path that climbs out of the project names a file this repository does
   // not own.
   if (segments.includes('..')) return false;
-  if (settings.outputDirs.has(segments[0])) return false; // an output the script creates
+  if (inForce.outputDirs.has(segments[0])) return false; // an output the script creates
   // The literal must be the path and nothing else: no spaces, no prose
   // around it.
   if (/\s/.test(normalized)) return false;
@@ -877,6 +910,8 @@ for (const file of allFiles) {
 const WRITE_COMMAND = /^\s*(?:cp|mv|move|copy|install|rsync|scp|ln|rename)\b/i;
 function reportStalePaths(file, defaultCheck) {
   const relPath = rel(file);
+  // The script's own directory decides what counts as an output path.
+  const inForce = settings.settingsAt(rel(dirname(file)));
   let text;
   try {
     text = readFileSync(file, 'utf8');
@@ -894,7 +929,7 @@ function reportStalePaths(file, defaultCheck) {
       : null;
     for (const value of literals) {
       if (value === destination) continue;
-      if (!looksLikePathLiteral(value) || !isProjectPathLiteral(value)) continue;
+      if (!looksLikePathLiteral(value) || !isProjectPathLiteral(value, inForce)) continue;
       const normalized = value.replace(/^\.\//, '');
       // The path may be relative to the repository root, to the file's own
       // directory, or to a package root (a monorepo package refers to its own
@@ -1175,12 +1210,13 @@ for (const file of markdownFiles) {
 for (const file of markdownFiles) {
   if (basename(file).toLowerCase() === 'changelog.md') continue;
   const lines = linesOf(file);
-  if (settings.markdownLineLimit > 0 && lines > settings.markdownLineLimit) {
+  const inForce = settings.settingsAt(rel(dirname(file)));
+  if (inForce.markdownLineLimit > 0 && lines > inForce.markdownLineLimit) {
     const isTracker = /^(todo|roadmap)\.md$/i.test(basename(file));
     const hint = isTracker
       ? 'archive completed sections under docs/archive/ and link them'
       : 'consider splitting';
-    add('INFO', 'large-markdown', `${rel(file)} is ${lines} lines (> ${settings.markdownLineLimit}); ${hint}`, rel(file));
+    add('INFO', 'large-markdown', `${rel(file)} is ${lines} lines (> ${inForce.markdownLineLimit}); ${hint}`, rel(file));
   }
 }
 
