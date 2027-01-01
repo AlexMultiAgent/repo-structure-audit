@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/AlexMultiAgent/repo-structure-audit/main/schema/repo-structure-audit.schema.json",
+  "title": "repo-structure-audit configuration",
+  "description": "The conventions a repository declares for the structure audit. Every list extends the built-in defaults; every number overrides the built-in value, and 0 disables that check.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "scratchDirs": {
+      "type": "array",
+      "description": "Directory names treated as scratch space. A glob pattern; `*` matches any run of characters except `/`, `**` matches across `/`, `?` matches one character, and `{date}` matches 2026-12-31, 2026_12_31 or 20261231.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "archiveDirs": {
+      "type": "array",
+      "description": "Directory names that hold removed or superseded material. A glob pattern.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "quarantineDirs": {
+      "type": "array",
+      "description": "Directory names that hold removed material pending a decision, usually dated. A glob pattern; `{date}` matches the date forms.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "devDirs": {
+      "type": "array",
+      "description": "Directory names that hold developer output and must not ship in a package.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "skipDirs": {
+      "type": "array",
+      "description": "Directory names the audit does not walk at all, because they hold build output or dependencies.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "outputDirs": {
+      "type": "array",
+      "description": "Directory names a script may write into, so a path under one of them need not exist yet.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "agentDocs": {
+      "type": "array",
+      "description": "Agent instruction files, as repository-relative paths. They register root documents, may hold the directory map, and are audited for size, links and stale paths.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "rootDocs": {
+      "type": "array",
+      "description": "Conventional root-level document names that need no registration.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "ignoreFiles": {
+      "type": "array",
+      "description": "Packaging ignore files, by name. The packer reads them to decide what to exclude.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "packageMarkers": {
+      "type": "array",
+      "description": "File names that mark the root of a package.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "documentExtensions": {
+      "type": "array",
+      "description": "File extensions that make a file a document.",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "agentDocLimit": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Lines an agent instruction file may have before it is reported as oversized. 0 disables the check."
+    },
+    "markdownLineLimit": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Lines a markdown file may have before it is reported as large. 0 disables the check."
+    },
+    "rootClutterThreshold": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many loose documents at the workspace root are reported as clutter. 0 disables the check."
+    }
+  }
+}

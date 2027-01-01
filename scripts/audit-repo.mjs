@@ -1,21 +1,41 @@
 #!/usr/bin/env node
 // Repository structure audit — read-only.
-// Usage: node audit-repo.mjs [repo-root] [--fail]
+// Usage: node audit-repo.mjs [repo-root] [--fail] [--config <path>] [--print-config]
 // Prints findings and exits 0. With --fail, exits 1 when any WARN is reported.
+// With --print-config, prints the effective conventions and exits 0.
 //
 // Works for code repositories and for document / research workspaces that use
 // numbered top-level folders (01_…, 02_…) or date-named folders
 // (YYYYMMDD_topic/), dated quarantine folders (_cleanup_YYYYMMDD,
 // _archive_YYYY-MM-DD) and a root README as the directory map.
+//
+// A project may declare its own conventions in `.repo-structure-audit.json`
+// next to its code; see scripts/settings.mjs.
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
+import { createSettings } from './settings.mjs';
+
 const args = process.argv.slice(2);
 const failOnFindings = args.includes('--fail');
-const rootArg = args.find((arg) => !arg.startsWith('--'));
+const printConfig = args.includes('--print-config');
+// `--config <path>` names the configuration file explicitly; its value is not
+// the audit root.
+let configPath = null;
+const configIndex = args.indexOf('--config');
+if (configIndex !== -1) {
+  configPath = args[configIndex + 1] ?? null;
+  if (!configPath || configPath.startsWith('--')) {
+    console.error('error: --config needs a path to a configuration file');
+    process.exit(2);
+  }
+}
+const rootArg = args.find((arg, index) => (
+  !arg.startsWith('--') && !(configIndex !== -1 && index === configIndex + 1)
+));
 const root = resolve(rootArg ?? process.cwd());
 
 if (!existsSync(root) || !statSync(root).isDirectory()) {
@@ -23,17 +43,35 @@ if (!existsSync(root) || !statSync(root).isDirectory()) {
   process.exit(2);
 }
 
-// Build and dependency trees. They hold generated output, not project
-// structure, so they are skipped entirely.
-const SKIP_DIRS = new Set([
-  'node_modules', '.git', 'dist', 'coverage', 'out', 'target', 'build',
-  '.vscode-test', '.next', '.nuxt', '.svelte-kit', 'venv',
-]);
+// The conventions the audit uses: the built-in defaults, extended by the
+// repository's own declaration.
+const { settings, error: settingsError } = createSettings({ root, configPath });
+if (settingsError) {
+  console.error(`error: ${settingsError}`);
+  process.exit(2);
+}
+if (printConfig) {
+  console.log(JSON.stringify({
+    configPath: settings.configPath,
+    scratchDirs: settings.config.scratchDirs ?? [],
+    archiveDirs: settings.config.archiveDirs ?? [],
+    quarantineDirs: settings.config.quarantineDirs ?? [],
+    devDirs: settings.config.devDirs ?? [],
+    skipDirs: settings.config.skipDirs ?? [],
+    outputDirs: settings.config.outputDirs ?? [],
+    agentDocs: settings.config.agentDocs ?? [],
+    rootDocs: settings.config.rootDocs ?? [],
+    ignoreFiles: settings.config.ignoreFiles ?? [],
+    packageMarkers: settings.config.packageMarkers ?? [],
+    documentExtensions: settings.config.documentExtensions ?? [],
+    agentDocLimit: settings.agentDocLimit,
+    markdownLineLimit: settings.markdownLineLimit,
+    rootClutterThreshold: settings.rootClutterThreshold,
+  }, null, 2));
+  process.exit(0);
+}
+
 const ARTIFACT_FILE = /\.(vsix|difypkg|tgz|tar\.gz|zip|log|bak|orig)$/i;
-const SCRATCH_DIR = /^(?:_?tmp|temp|scratch)(?:[-_.]|$)|_tmp$|^(?:临时|暂存)/i;
-// Output trees a script may legitimately write into: a path under one of them
-// is not expected to exist before the script runs.
-const OUTPUT_DIRS = new Set(['dist', 'build', 'out', 'output', 'coverage', 'target', 'node_modules', '.venv', 'venv', 'tmp', 'temp', 'scratch']);
 // Dated snapshot names: `2026-12-30-topic.md`, `topic-2026-12-30.md`,
 // `topic_2026-12-30.md`, and the Chinese-style `_YYYYMMDD` suffix / `YYYYMMDD_`
 // prefix used by research reports (`分析_20260819.md`, `20261020_report.md`).
@@ -62,50 +100,12 @@ const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).diges
 // archival and not this repo's to fix.
 const VENDORED_SEGMENT = /^(vendor|vendored|third[-_]?party|thirdparty|license-evidence|evidence|snapshots?)$/i;
 const isVendoredPath = (relPath) => relPath.split('/').some((seg) => VENDORED_SEGMENT.test(seg));
-// Directory names that commonly hold removed or superseded material. A name
-// alone is a hint, not proof: `spec/`, `plan/` and `old_code/` are ordinary
-// working directories in many repositories, so a directory only counts as an
-// archive when it is marked as one — by a provenance README, or by an
-// explicitly dated quarantine name.
-const ARCHIVE_DIR_NAMES = new Set(['plan', 'plans', 'spec', 'specs', 'archive', 'archives', 'historical']);
-// Dated quarantine / cleanup folders, e.g. `_cleanup_20261231/`,
-// `_archive_2026-12-31/`, `_old_20261231/`, `archived-2026-12-31/`. A date is
-// required for the Latin names so that ordinary directories like `old_code/`
-// or `backup_data/` are not mistaken for quarantine dirs.
-const QUARANTINE_DIR = /^_(?:待清理|archive|archiv|archived|历史|旧稿|旧版|备份|trash|cleanup|quarantine|to[-_]?delete)|^(?:archive|archived|historical|old|backup|trash|cleanup|quarantine)[-_]\d{4}[-_]?\d{0,2}[-_]?\d{0,2}/i;
-// Conventional root-level markdown that does not need to move under docs/.
-// CLAUDE.local.md is the personal, usually git-ignored companion to CLAUDE.md;
-// NOTICE / PRIVACY / THIRD-PARTY-NOTICES are standard legal/provenance files
-// that packaging and marketplace conventions expect at the package root.
-const ROOT_DOC_ALLOW = new Set([
-  'readme.md', 'claude.md', 'claude.local.md', 'agents.md', 'agents.local.md',
-  'agents.override.md', 'gemini.md', 'qwen.md', 'copilot-instructions.md',
-  'contributing.md', 'changelog.md', 'license.md', 'security.md', 'support.md',
-  'privacy.md', 'notice.md', 'third-party-notices.md', 'code_of_conduct.md',
-  'governance.md', 'architecture.md', 'todo.md', 'roadmap.md',
-]);
-// Agent instruction files. Every coding agent reads one of these to learn
-// the project's rules, and every harness names it differently — Claude Code
-// uses CLAUDE.md, Codex and many tools use AGENTS.md, Gemini CLI uses
-// GEMINI.md, Copilot uses .github/copilot-instructions.md. They are treated
-// identically: they register root documents, they may hold the directory map,
-// and they are audited for size, links and stale paths.
-const AGENT_DOC_FILES = [
-  'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.local.md', 'GEMINI.md',
-  'QWEN.md', '.cursorrules', '.windsurfrules', '.clinerules',
-  '.github/copilot-instructions.md',
-  '.claude/CLAUDE.md', '.claude/AGENTS.md', '.codex/AGENTS.md',
-  '.cursor/rules/AGENTS.md',
-];
-// The names above that count as a project-level agent doc when they sit at
-// the repository root.
-const ROOT_INDEX_NAMES = ['README.md', ...AGENT_DOC_FILES];
-// The directory walk skips hidden directories, but these tracked agent
-// instruction files are read by coding agents — include them explicitly so
-// size, link and stale-path checks cover them too.
-const HIDDEN_AGENT_DOCS = AGENT_DOC_FILES;
-const AGENT_DOC_LIMIT = 800; // lines
-const HUGE_MD_LIMIT = 1000; // lines;
+// A directory that holds removed or superseded material. A name alone is a
+// hint, not proof: `spec/`, `plan/` and `old_code/` are ordinary working
+// directories in many repositories, so a directory only counts as an archive
+// when it is marked as one — by a provenance README, or by an explicitly
+// dated quarantine name. The names themselves come from the settings, so a
+// project can declare its own.
 // Zero-byte document-like files are almost always truncated downloads. Skip
 // tool profiles, vendored libs and quarantine folders when reporting them.
 const EMPTY_DOC_EXT = new Set([
@@ -168,7 +168,7 @@ function add(level, check, message, path) {
 }
 
 function shouldSkipDir(name) {
-  return SKIP_DIRS.has(name) || name.startsWith('.') || SCRATCH_DIR.test(name);
+  return settings.skipDirs.has(name) || name.startsWith('.') || settings.isScratchDir(name);
 }
 
 function walk(dir, out = [], dirs = null) {
@@ -382,7 +382,7 @@ const allFiles = walk(root, [], allDirs);
 // size, link and stale-path checks cover them too. A file the walk already
 // found is not added twice.
 const seenFiles = new Set(allFiles);
-for (const relPath of HIDDEN_AGENT_DOCS) {
+for (const relPath of settings.hiddenAgentDocs) {
   const full = join(root, relPath);
   if (existsSync(full) && statSync(full).isFile() && !seenFiles.has(full)) {
     seenFiles.add(full);
@@ -403,7 +403,7 @@ loadIgnoreRules([
   ...allDirs.map(rel),
   ...rootEntries.filter((entry) => entry.isDirectory()).map((entry) => entry.name),
 ]);
-const rootIndexText = ROOT_INDEX_NAMES
+const rootIndexText = settings.rootIndexNames
   .map((name) => join(root, name))
   .filter((file) => existsSync(file))
   .map((file) => readFileSync(file, 'utf8'))
@@ -436,10 +436,9 @@ function mentionsPath(text, name) {
 // Package roots are directories that own their own manifest. In a monorepo,
 // docs often cite paths relative to a package root (e.g. `scripts/package.py`
 // under packages/plugin/) rather than to the repository root.
-const PACKAGE_MARKERS = ['package.json', 'manifest.yaml', 'pyproject.toml', 'setup.py', 'Cargo.toml', 'go.mod'];
 const packageRoots = new Set([root]);
 function collectPackageRoots(dir) {
-  if (dir !== root && PACKAGE_MARKERS.some((marker) => existsSync(join(dir, marker)))) {
+  if (dir !== root && [...settings.packageMarkerNames].some((marker) => existsSync(join(dir, marker)))) {
     packageRoots.add(dir);
   }
   let entries;
@@ -461,7 +460,7 @@ for (const entry of rootEntries) {
   if (entry.isFile() && ARTIFACT_FILE.test(entry.name)) {
     add('WARN', 'root-artifacts', `build artifact at repo root: ${relPath} (move to a git-ignored scratch dir or delete)`, relPath);
   }
-  if (entry.isDirectory() && SCRATCH_DIR.test(entry.name)) {
+  if (entry.isDirectory() && settings.isScratchDir(entry.name)) {
     if (isGitIgnored(relPath)) {
       add('INFO', 'scratch-dir', `scratch directory at repo root (git-ignored): ${relPath}/`, relPath);
     } else if (!isInGitRepo() && mentionsPath(rootIndexText, entry.name)) {
@@ -472,7 +471,7 @@ for (const entry of rootEntries) {
       add('WARN', 'scratch-dir', `scratch directory at repo root is not git-ignored: ${relPath}/`, relPath);
     }
   }
-  if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && !ROOT_DOC_ALLOW.has(entry.name.toLowerCase())) {
+  if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && !settings.rootDocNames.has(entry.name.toLowerCase())) {
     // A root-level rulebook / guide that the root README or CLAUDE.md itself
     // names (e.g. CONVENTIONS.md) is intentional: allow it as registered.
     if (mentionsPath(rootIndexText, entry.name)) {
@@ -541,20 +540,16 @@ if ((topDirs.length >= 3 || numberedDirs.length >= 2) && rootIndexText.trim() ==
 // should group them into stage folders; reported as INFO for the layout pass.
 // Only documents count: source files and build config are not "loose
 // documents" and grouping them into stage folders makes no sense.
-const LOOSE_DOC_EXT = new Set([
-  '.md', '.markdown', '.txt', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
-  '.csv', '.tsv', '.rtf', '.odt', '.ods', '.epub', '.wps',
-]);
 if (!isInGitRepo()) {
   // The directory map itself (README.md, CLAUDE.md, …) is not a loose document.
-  const rootIndexBasenames = new Set(ROOT_INDEX_NAMES.map((name) => basename(name).toLowerCase()));
+  const rootIndexBasenames = new Set(settings.rootIndexNames.map((name) => basename(name).toLowerCase()));
   const loose = rootEntries.filter(
     (entry) => entry.isFile()
       && !entry.name.startsWith('.')
       && !rootIndexBasenames.has(entry.name.toLowerCase())
-      && LOOSE_DOC_EXT.has(extname(entry.name).toLowerCase()),
+      && settings.documentExtensions.has(extname(entry.name).toLowerCase()),
   ).length;
-  if (loose >= 10) {
+  if (settings.rootClutterThreshold > 0 && loose >= settings.rootClutterThreshold) {
     add('INFO', 'root-clutter', `${loose} loose documents at the root of a non-git document workspace; consider grouping them into stage folders (see the structure optimization pass)`, '.');
   }
 }
@@ -563,14 +558,6 @@ if (!isInGitRepo()) {
 // In an extension repo a tool/scratch directory at the top level ships in the
 // VSIX unless .vscodeignore excludes it, and the packer's forbidden-path list
 // must agree. Flag any well-known developer directory that is neither.
-const DEV_DIRS = [
-  '.claude', '.superpowers', '.playwright-cli', '.remember', '.vscode-test', 'tmp',
-  // Python / Dify plugin developer output: `dify plugin package` honours only
-  // `.difyignore` (not `.gitignore`), so these leak into the package unless
-  // listed there too.
-  '__pycache__', '.pytest_cache', '.ruff_cache', '.mypy_cache', '.venv', 'venv', 'htmlcov',
-];
-const IGNORE_FILES = new Set(['.vscodeignore', '.difyignore']);
 function checkIgnoreFile(ignorePath) {
   const pkgDir = dirname(ignorePath);
   const ignoreName = basename(ignorePath);
@@ -605,7 +592,7 @@ function checkIgnoreFile(ignorePath) {
     }
     return ignored;
   };
-  for (const dirName of DEV_DIRS) {
+  for (const dirName of settings.devDirs) {
     const full = join(pkgDir, dirName);
     let isDir = false;
     try {
@@ -627,13 +614,13 @@ function checkIgnoreFile(ignorePath) {
   }
 }
 for (const file of allFiles) {
-  if (IGNORE_FILES.has(basename(file))) checkIgnoreFile(file);
+  if (settings.ignoreFileNames.has(basename(file))) checkIgnoreFile(file);
 }
 // A package directory that holds developer directories but no ignore file at
 // all ships every one of them. The packer needs the ignore file to exist
 // before it can exclude anything.
 const ignoreFileDirs = new Set(
-  allFiles.filter((file) => IGNORE_FILES.has(basename(file))).map((file) => dirname(file)),
+  allFiles.filter((file) => settings.ignoreFileNames.has(basename(file))).map((file) => dirname(file)),
 );
 // A package that actually ships as an extension or a plugin: a VS Code
 // extension declares `engines.vscode`, a Dify plugin declares `kind: plugin`.
@@ -664,7 +651,7 @@ function isShippablePackage(pkgDir) {
 for (const pkgDir of packageRoots) {
   if (ignoreFileDirs.has(pkgDir)) continue;
   if (!isShippablePackage(pkgDir)) continue;
-  const leaked = DEV_DIRS.filter((dirName) => {
+  const leaked = settings.devDirs.filter((dirName) => {
     const full = join(pkgDir, dirName);
     try {
       return existsSync(full) && statSync(full).isDirectory();
@@ -702,17 +689,13 @@ if (existsSync(docsDir)) {
 // --- 3. Oversized agent instruction docs -----------------------------------
 // Any agent instruction file in the repository (root, a harness directory, or
 // a package subdirectory), whatever the harness calls it.
-const AGENT_DOC_BASENAMES = new Set([
-  'claude.md', 'claude.local.md', 'agents.md', 'agents.local.md', 'gemini.md',
-  'qwen.md', 'copilot-instructions.md', 'agents.override.md',
-]);
 for (const file of allFiles) {
   const name = basename(file).toLowerCase();
-  if (!AGENT_DOC_BASENAMES.has(name)) continue;
+  if (!settings.agentDocNames.has(name)) continue;
   const lines = linesOf(file);
-  if (lines > AGENT_DOC_LIMIT) {
+  if (settings.agentDocLimit > 0 && lines > settings.agentDocLimit) {
     const relPath = rel(file);
-    add('WARN', 'agent-doc-size', `${relPath} is ${lines} lines (> ${AGENT_DOC_LIMIT}); move long detail to docs/ and link`, relPath);
+    add('WARN', 'agent-doc-size', `${relPath} is ${lines} lines (> ${settings.agentDocLimit}); move long detail to docs/ and link`, relPath);
   }
 }
 
@@ -797,7 +780,7 @@ function isAndroidResourceDir(full) {
 // not evidence: a `plans/` directory of current, dated plans is a working
 // directory, not an archive.
 function holdsHistoricalMaterial(full, name) {
-  if (QUARANTINE_DIR.test(name)) return true;
+  if (settings.isQuarantineDir(name)) return true;
   if (HISTORICAL_NAME.test(name)) return true;
   const files = walk(full);
   return files.some((file) => OLD_FILE_NAME.test(basename(file)));
@@ -827,8 +810,8 @@ for (const dir of [root, ...allDirs]) {
   for (const entry of entries) {
     if (!entry.isDirectory() || shouldSkipDir(entry.name)) continue;
     const full = join(dir, entry.name);
-    const isQuarantine = QUARANTINE_DIR.test(entry.name);
-    if ((isQuarantine || ARCHIVE_DIR_NAMES.has(entry.name.toLowerCase())) && holdsHistoricalMaterial(full, entry.name)
+    const isQuarantine = settings.isQuarantineDir(entry.name);
+    if ((isQuarantine || settings.isArchiveDir(entry.name)) && holdsHistoricalMaterial(full, entry.name)
         && !isAndroidResourceDir(full)) {
       registerArchiveDir(full, isQuarantine);
     }
@@ -874,7 +857,7 @@ function isProjectPathLiteral(value) {
   // A path that climbs out of the project names a file this repository does
   // not own.
   if (segments.includes('..')) return false;
-  if (OUTPUT_DIRS.has(segments[0])) return false; // an output the script creates
+  if (settings.outputDirs.has(segments[0])) return false; // an output the script creates
   // The literal must be the path and nothing else: no spaces, no prose
   // around it.
   if (/\s/.test(normalized)) return false;
@@ -1192,12 +1175,12 @@ for (const file of markdownFiles) {
 for (const file of markdownFiles) {
   if (basename(file).toLowerCase() === 'changelog.md') continue;
   const lines = linesOf(file);
-  if (lines > HUGE_MD_LIMIT) {
+  if (settings.markdownLineLimit > 0 && lines > settings.markdownLineLimit) {
     const isTracker = /^(todo|roadmap)\.md$/i.test(basename(file));
     const hint = isTracker
       ? 'archive completed sections under docs/archive/ and link them'
       : 'consider splitting';
-    add('INFO', 'large-markdown', `${rel(file)} is ${lines} lines (> ${HUGE_MD_LIMIT}); ${hint}`, rel(file));
+    add('INFO', 'large-markdown', `${rel(file)} is ${lines} lines (> ${settings.markdownLineLimit}); ${hint}`, rel(file));
   }
 }
 

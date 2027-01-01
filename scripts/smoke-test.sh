@@ -766,6 +766,113 @@ t_dify_plugin_manifest_detection() {
   expect_no_match "a manifest mentioning plugins is not a plugin" '\[packaging-exclusion\]' "$output"
 }
 
+# --- a repository declares its own conventions ------------------------------
+t_configured_conventions_are_recognised() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/docs" "$repo/work" "$repo/quarantine-20261231" "$repo/scripts"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf '# Index\n' > "$repo/docs/README.md"
+  printf 'x\n' > "$repo/docs/notes.md"
+  printf 'x\n' > "$repo/work/scratch.log"
+  printf 'x\n' > "$repo/quarantine-20261231/removed.md"
+  printf -- 'copy "docs/notes.md" "docs/out.md"\n' > "$repo/scripts/run.sh"
+  printf '{\n  "scratchDirs": ["work"],\n  "quarantineDirs": ["quarantine-{date}"]\n}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "a configured scratch dir is recognised" '\[scratch-dir\].*work/' "$output"
+  expect_no_match "a configured quarantine dir is not a scratch dir" '\[scratch-dir\].*quarantine-' "$output"
+  # The built-in conventions still apply alongside the declared ones.
+  mkdir -p "$repo/tmp"
+  output="$(node "$AUDIT" "$repo")"
+  expect_match "the built-in scratch dir is still recognised" '\[scratch-dir\].*tmp/' "$output"
+}
+
+t_invalid_configuration_is_reported() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/docs"
+  printf '# Clean\n' > "$repo/README.md"
+  printf '# Index\n' > "$repo/docs/README.md"
+  printf '{"scratchDir": ["work"], "agentDocLimit": "500 lines"}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo" 2>&1)"
+  local status=$?
+  expect_match "an unknown key is reported" 'unknown key "scratchDir"' "$output"
+  expect_match "a suggestion is offered" 'did you mean "scratchDirs"' "$output"
+  expect_match "a bad threshold is reported" 'agentDocLimit' "$output"
+  if [ "$status" -eq 0 ]; then
+    fail "an invalid configuration must exit non-zero"
+  fi
+  passed=$((passed + 1))
+}
+
+t_configuration_is_found_in_a_parent_directory() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/docs" "$repo/packages/app"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf '# Index\n' > "$repo/docs/README.md"
+  printf 'x\n' > "$repo/packages/app/main.py"
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo/packages/app")"
+  expect_no_match "the parent configuration is used" 'invalid configuration' "$output"
+}
+
+# --- print the effective settings -------------------------------------------
+t_print_config_reports_the_effective_settings() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/docs"
+  printf '# Clean\n' > "$repo/README.md"
+  printf '# Index\n' > "$repo/docs/README.md"
+  printf '{"scratchDirs": ["work"], "agentDocLimit": 500}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo" --print-config)"
+  expect_match "the configuration file is reported" '\.repo-structure-audit\.json' "$output"
+  expect_match "the declared scratch dir is reported" 'work' "$output"
+  expect_match "the declared threshold is reported" '500' "$output"
+}
+
+# --- a threshold of zero disables the check ---------------------------------
+t_a_threshold_of_zero_disables_the_check() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/docs"
+  printf '# Clean\n' > "$repo/README.md"
+  printf '# Index\n' > "$repo/docs/README.md"
+  for i in $(seq 1 900); do printf 'line %s\n' "$i"; done > "$repo/CLAUDE.md"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the built-in limit applies by default" '\[agent-doc-size\]' "$output"
+  printf '{"agentDocLimit": 0}\n' > "$repo/.repo-structure-audit.json"
+  output="$(node "$AUDIT" "$repo")"
+  expect_no_match "a threshold of zero disables the check" '\[agent-doc-size\]' "$output"
+}
+
+# --- the schema and the script agree on the keys ----------------------------
+t_schema_and_script_agree_on_the_keys() {
+  local schema="$ROOT/schema/repo-structure-audit.schema.json"
+  if [ ! -f "$schema" ]; then
+    fail "the schema file is missing"
+  fi
+  local script_keys
+  script_keys="$(node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const src = readFileSync(process.argv[1], "utf8");
+    const match = src.match(/const CONFIG_KEYS = \{([\s\S]*?)\n\};/);
+    if (!match) process.exit(1);
+    const keys = [...match[1].matchAll(/^\s{2}(\w+):/gm)].map((m) => m[1]);
+    console.log(keys.sort().join("\n"));
+  ' "$ROOT/scripts/settings.mjs")"
+  if [ -z "$script_keys" ]; then
+    fail "the script does not export its configuration keys"
+  fi
+  local schema_keys
+  schema_keys="$(node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const schema = JSON.parse(readFileSync(process.argv[1], "utf8"));
+    console.log(Object.keys(schema.properties).sort().join("\n"));
+  ' "$schema")"
+  if [ "$script_keys" != "$schema_keys" ]; then
+    fail "the schema and the script disagree on the configuration keys"
+  fi
+  passed=$((passed + 1))
+}
+
 for test in \
   t_clean_repo \
   t_findings_and_fail_flag \
@@ -810,7 +917,13 @@ for test in \
   t_copy_destination_is_not_stale \
   t_archive_readme_wording \
   t_parent_relative_paths_are_ignored \
-  t_dify_plugin_manifest_detection; do
+  t_dify_plugin_manifest_detection \
+  t_configured_conventions_are_recognised \
+  t_invalid_configuration_is_reported \
+  t_configuration_is_found_in_a_parent_directory \
+  t_print_config_reports_the_effective_settings \
+  t_a_threshold_of_zero_disables_the_check \
+  t_schema_and_script_agree_on_the_keys; do
   "$test"
   echo "  ok  $test"
 done
