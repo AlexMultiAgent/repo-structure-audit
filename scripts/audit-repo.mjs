@@ -743,7 +743,7 @@ for (const file of allFiles) {
   const lines = linesOf(file);
   if (inForce.agentDocLimit > 0 && lines > inForce.agentDocLimit) {
     const relPath = rel(file);
-    add('WARN', 'agent-doc-size', `${relPath} is ${lines} lines (> ${inForce.agentDocLimit}); move long detail to docs/ and link`, relPath);
+    add('WARN', 'agent-doc-size', `${relPath} is ${lines} lines (> ${inForce.agentDocLimit}); move long detail to a notes file and link`, relPath);
   }
 }
 

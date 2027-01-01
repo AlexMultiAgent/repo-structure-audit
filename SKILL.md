@@ -106,7 +106,7 @@ node <skill-dir>/scripts/audit-repo.mjs
 | `scratch-dir` | a `tmp/`-style dir (`tmp`, `temp`, `scratch`, `_check_tmp`, `_tmp`) at the root that is not git-ignored (git repo) or not registered in the directory map (non-git workspace); registered/git-ignored ones are INFO | add it to `.gitignore` (and to any package-exclusion list); in a non-git workspace, register it in the directory map or move it into a quarantine dir — never mix regenerable scripts/renders with deliverables |
 | `sync-conflict` | a cloud-drive sync conflict copy (`_conflict_<user>_<ts>`, `*.sync-conflict-*`) outside a quarantine dir; the message says whether it is byte-identical to the sibling original (sha256) or differs. Bare `(1)`/`（2）` suffixes are not matched — they are legitimate names too | byte-identical → move to a dated quarantine dir with hash evidence in its README; differing → keep it in place and ask the user to compare both before removing |
 | `docs-index` | `docs/` holds several markdown files (counted recursively, including top-level `docs/*.md` and subdirectories) but no case-insensitive `docs/README.md` / `docs/{README,INDEX}.md` | add an index: one line per subdirectory, linking its entry file and the top-level docs |
-| `agent-doc-size` | any agent instruction file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, …) over 800 lines | move long reference sections (detailed gotchas, measurement history) to `docs/agent-notes/*.md`, keep a one-line rule + link in place |
+| `agent-doc-size` | any agent instruction file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, …) over 800 lines | first check what asserts on its text — tests, gate scripts and CI may assert literal strings inside the doc (`must_present(..., "CLAUDE", ...)`-style), and an asserted block must stay. Move the remaining long reference sections (detailed gotchas, measurement history) to a notes file in the directory the repo already keeps long-form notes in (e.g. `docs/agent-notes/*.md` or `references/`), keep a one-line rule + link in place |
 | `archive-note` | a directory that **holds historical material** has no `README.md` stating its provenance and how to restore it. A directory qualifies when its name says so (`archive/`, `historical/`, `_cleanup_YYYYMMDD/`, `历史版本/`) or when its contents are marked as superseded — an ordinary `spec/` or `plans/` directory with current content is not an archive and is left alone. The README is what marks the directory as an archive, so any README in a directory that already looks like an archive does the job | add `README.md`: historical only, what was moved and why (provenance: original path, size, hash/byte-equality evidence), restore commands, retention date, and the current sources of truth. A nested plan/archive dir is covered when an ancestor archive dir already has the README (e.g. `docs/archive/README.md` covers `docs/archive/plans/`). Android resource trees (`.../res/drawable/_archived/`) are exempt — aapt2 rejects non-resource files there |
 | `cache-artifacts` | `__pycache__/` or `*.pyc` outside a quarantine/archive dir (git-ignored caches in a git repository are normal developer output and are skipped) | move it to a dated cleanup dir (or delete it — it is regenerable and allowed to be cleaned directly when the project rules say so); do not touch caches inside a quarantine dir that is waiting for its retention period |
 | `lock-file` (INFO) | an Office lock / owner file (`~$report.docx`, `.~lock.report.docx#`, `~WRL1234.tmp`) outside a quarantine dir | it is live while the document is open and a leftover after a crash — once the document is closed, remove it |
@@ -175,9 +175,13 @@ and tool dirs that must be excluded from packages (`packaging-exclusion`).
    the code, the rulebook (the agent instruction file), the architecture overview
    (`ARCHITECTURE.md`), and `docs/<contracts>/`. If a plan/spec tree sits under a tool namespace
    (e.g. `docs/superpowers/`), put the README in the dated `plans/` and `specs/` dirs themselves.
-5. **Splitting an oversized agent doc:** put the full text in `docs/agent-notes/<topic>.md` and
-   keep a compact bullet per rule in the instruction file plus one link to the notes file. Do not drop
-   actionable rules to save space.
+5. **Splitting an oversized agent doc:** first check who asserts on its text — tests, gate
+   scripts and CI may assert literal strings inside the doc (e.g. `must_present(..., "CLAUDE", ...)`),
+   and an asserted block must stay in place; grep the repo for the file name and for such assertions.
+   Then put the full text of the rest in the long-form notes directory the repo already uses (e.g.
+   `docs/agent-notes/<topic>.md`, or `references/<topic>.md` when the repo keeps its notes there),
+   and keep a compact bullet per rule in the instruction file plus one link to the notes file. Do not
+   drop actionable rules to save space.
 6. **Root research docs:** move dated research/decision records (e.g. `*_2026-12-08.md`) to
    `docs/<research>/` with `git mv`; if they link to each other, keeping them together preserves the
    relative links, but links back to root files (`TODO.md`, the instruction file) and to
