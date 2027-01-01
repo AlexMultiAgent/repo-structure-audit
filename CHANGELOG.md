@@ -3,7 +3,10 @@
 Releases and their noteworthy changes. For the full detail, read the commit history —
 each commit message states what changed and why.
 
-## 2.0.0 — 2027-01-01
+The project versions in 0.x until it is declared stable: a 0.x release may change
+anything without notice. After 1.0.0, semver applies.
+
+## 0.2.0 — 2027-01-01
 
 The audit is harness-neutral and layout-agnostic, and a repository can declare its own
 conventions in `.repo-structure-audit.json`. The built-in conventions are unchanged: a
@@ -66,6 +69,6 @@ repositories of a real workspace (419 warnings down to 1, and that one genuine):
 - Ignore rules resolve in one batched `git check-ignore --stdin` call: 300 markdown
   files audit in ~1s against ~15s before.
 
-## 1.1.0 and earlier
+## 0.1.0 and earlier
 
 These releases predate the changelog; the commit history is the record.

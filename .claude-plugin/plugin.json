@@ -1,6 +1,6 @@
 {
   "name": "repo-structure-audit",
-  "version": "2.0.0",
+  "version": "0.2.0",
   "description": "Audit a repository's layout with a read-only Node script, then fix structural problems: stray root artifacts, an unindexed docs tree, oversized CLAUDE.md/AGENTS.md, unmarked archive/plan folders, broken links and stale backticked paths, regenerated caches, mixed line endings, and packaging exclusions.",
   "author": {
     "name": "AlexMultiAgent"
