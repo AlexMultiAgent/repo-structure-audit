@@ -2,10 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/AlexMultiAgent/repo-structure-audit/main/schema/repo-structure-audit.schema.json",
   "title": "repo-structure-audit configuration",
-  "description": "The conventions a repository declares for the structure audit. Every list extends the built-in defaults; every number overrides the built-in value, and 0 disables that check.",
+  "description": "The conventions a repository declares for the structure audit. Every list extends the built-in defaults; every number overrides the built-in value, and 0 disables that check. A configuration governs the directory that holds it and everything below; for each key, the nearest configuration that mentions it wins.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "extends": {
+      "type": "array",
+      "description": "Other configuration files to include, relative to this one. The first named wins over the later ones, and this file wins over all of them.",
+      "items": { "type": "string", "minLength": 1 }
+    },
     "scratchDirs": {
       "type": "array",
       "description": "Directory names treated as scratch space. A glob pattern; `*` matches any run of characters except `/`, `**` matches across `/`, `?` matches one character, and `{date}` matches 2026-12-31, 2026_12_31 or 20261231.",

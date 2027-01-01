@@ -50,27 +50,6 @@ if (settingsError) {
   console.error(`error: ${settingsError}`);
   process.exit(2);
 }
-if (printConfig) {
-  const root = settings.rootSettings;
-  console.log(JSON.stringify({
-    configPaths: settings.configPaths,
-    scratchDirs: root.declared.scratchDirs ?? [],
-    archiveDirs: root.declared.archiveDirs ?? [],
-    quarantineDirs: root.declared.quarantineDirs ?? [],
-    devDirs: root.declared.devDirs ?? [],
-    skipDirs: root.declared.skipDirs ?? [],
-    outputDirs: root.declared.outputDirs ?? [],
-    agentDocs: root.declared.agentDocs ?? [],
-    rootDocs: root.declared.rootDocs ?? [],
-    ignoreFiles: root.declared.ignoreFiles ?? [],
-    packageMarkers: root.declared.packageMarkers ?? [],
-    documentExtensions: root.declared.documentExtensions ?? [],
-    agentDocLimit: root.agentDocLimit,
-    markdownLineLimit: root.markdownLineLimit,
-    rootClutterThreshold: root.rootClutterThreshold,
-  }, null, 2));
-  process.exit(0);
-}
 
 const ARTIFACT_FILE = /\.(vsix|difypkg|tgz|tar\.gz|zip|log|bak|orig)$/i;
 // Dated snapshot names: `2026-12-30-topic.md`, `topic-2026-12-30.md`,
@@ -395,6 +374,27 @@ if (settings.configErrors.length > 0) {
   ));
   console.error(`error: ${sections.join('\n')}`);
   process.exit(2);
+}
+if (printConfig) {
+  const root = settings.rootSettings;
+  console.log(JSON.stringify({
+    configPaths: settings.configPaths,
+    scratchDirs: root.declared.scratchDirs ?? [],
+    archiveDirs: root.declared.archiveDirs ?? [],
+    quarantineDirs: root.declared.quarantineDirs ?? [],
+    devDirs: root.declared.devDirs ?? [],
+    skipDirs: root.declared.skipDirs ?? [],
+    outputDirs: root.declared.outputDirs ?? [],
+    agentDocs: root.declared.agentDocs ?? [],
+    rootDocs: root.declared.rootDocs ?? [],
+    ignoreFiles: root.declared.ignoreFiles ?? [],
+    packageMarkers: root.declared.packageMarkers ?? [],
+    documentExtensions: root.declared.documentExtensions ?? [],
+    agentDocLimit: root.agentDocLimit,
+    markdownLineLimit: root.markdownLineLimit,
+    rootClutterThreshold: root.rootClutterThreshold,
+  }, null, 2));
+  process.exit(0);
 }
 // The directory walk skips hidden directories, but the agent instruction
 // files inside them are read by coding agents — include them explicitly so

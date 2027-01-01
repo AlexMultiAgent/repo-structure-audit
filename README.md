@@ -103,6 +103,23 @@ rest:
 `packages/beta/` then treats `scratch/` as scratch and inherits `agentDocLimit` from the
 root; every other package still treats `work/` as scratch.
 
+**Sharing one configuration.** When several packages need the same conventions, keep them in
+one file and include it rather than repeating it:
+
+```json
+// at config/audit-base.json
+{ "scratchDirs": ["work"], "agentDocLimit": 500 }
+```
+
+```json
+// at packages/beta/ — includes the shared file
+{ "extends": ["../../config/audit-base.json"] }
+```
+
+The path is relative to the configuration file that names it. The including file wins over
+the file it includes, the first file named wins over the later ones, and a file that
+includes itself — directly or through another file — is reported rather than followed.
+
 `--config <path>` names a file explicitly. It replaces the search above the audited root
 and sits at the outermost layer; configurations inside the tree still apply to the
 packages that declare them, because they are nearer.

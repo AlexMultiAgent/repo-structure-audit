@@ -21,6 +21,7 @@ export const CONFIG_FILE_NAME = '.repo-structure-audit.json';
 // The keys the configuration accepts, and what each one holds. The schema
 // file and this list must agree; a smoke test asserts they do.
 export const CONFIG_KEYS = {
+  extends: 'paths',
   scratchDirs: 'glob',
   archiveDirs: 'glob',
   quarantineDirs: 'glob',
@@ -144,11 +145,14 @@ function gitRepositoryRoot(root) {
   }
 }
 
-// The configuration files at or above the audit root, nearest first.
+// The configuration files strictly above the audit root, nearest first.
 //
 // The search stops after the git repository root, so it does not wander into a
 // parent directory that has nothing to do with this project. A file named
 // explicitly replaces the whole search.
+//
+// The audit root's own configuration is not found here: the tree walk finds
+// it, so it is not loaded twice.
 function findConfigsAbove(root, explicitPath) {
   if (explicitPath) {
     const explicit = resolve(explicitPath);
@@ -159,7 +163,7 @@ function findConfigsAbove(root, explicitPath) {
   }
   const repoRoot = gitRepositoryRoot(root);
   const files = [];
-  let dir = resolve(root);
+  let dir = dirname(resolve(root));
   for (;;) {
     const candidate = join(dir, CONFIG_FILE_NAME);
     if (existsSync(candidate) && statSync(candidate).isFile()) files.push(candidate);
@@ -329,45 +333,92 @@ export function createSettings({ root, configPath = null }) {
   // The configurations found inside the audited tree, keyed by the directory
   // that holds them (relative to the audit root, '' for the root itself).
   const configByDir = new Map();
+  // The configurations a declaration names with `extends`, loaded and merged
+  // in the order they are listed: the first extends wins over the later ones,
+  // and the declaring file wins over all of them.
+  //
+  // A path is relative to the configuration file that names it. A file that
+  // extends itself, directly or through another file, is a cycle and is
+  // reported rather than followed.
+  const loadingStack = new Set();
+  function loadExtended(basePath, declared, problems) {
+    const extended = declared.extends;
+    if (!extended) return [];
+    const loaded = [];
+    for (const reference of extended) {
+      const target = resolve(dirname(basePath), reference);
+      if (!existsSync(target) || !statSync(target).isFile()) {
+        problems.push(`"extends" names a file that does not exist: ${reference}`);
+        continue;
+      }
+      if (loadingStack.has(target)) {
+        problems.push(`"extends" forms a cycle through ${reference}`);
+        continue;
+      }
+      loadingStack.add(target);
+      const read = readConfigFile(target);
+      if (read.problems.length > 0) {
+        problems.push(`the file it extends (${reference}) is invalid: ${read.problems.join('; ')}`);
+        loadingStack.delete(target);
+        continue;
+      }
+      loaded.push(read.declared);
+      loaded.push(...loadExtended(target, read.declared, problems));
+      loadingStack.delete(target);
+    }
+    return loaded;
+  }
+
   // The configurations at or above the audit root, nearest first.
   const outerConfigs = [];
   for (const path of above.files) {
     const { declared, problems } = readConfigFile(path);
-    if (problems.length > 0) {
-      const lines = problems.map((problem) => `  - ${problem}`);
+    const extendsProblems = [];
+    const extended = declared ? loadExtended(path, declared, extendsProblems) : [];
+    const allProblems = [...problems, ...extendsProblems];
+    if (allProblems.length > 0) {
+      const lines = allProblems.map((problem) => `  - ${problem}`);
       return {
         settings: null,
         error: `invalid configuration in ${path}:\n${lines.join('\n')}`,
       };
     }
-    outerConfigs.push(declared);
+    outerConfigs.push({ declared, extended });
   }
 
   // The configurations that apply to a directory: the ones found inside the
-  // tree from the directory upward, then the ones above the audit root.
+  // tree from the directory upward, then the ones above the audit root. Each
+  // configuration is followed by the ones it extends, so an extension is
+  // nearer than the directory that holds the file naming it.
   function chainFor(dirRelPath) {
     const chain = [];
     let dir = dirRelPath;
     for (;;) {
       const found = configByDir.get(dir);
-      if (found) chain.push(found);
+      if (found) {
+        chain.push(found.declared);
+        chain.push(...found.extended);
+      }
       if (dir === '') break;
       const slash = dir.lastIndexOf('/');
       dir = slash === -1 ? '' : dir.slice(0, slash);
     }
-    for (const declared of outerConfigs) chain.push(declared);
+    for (const { declared, extended } of outerConfigs) {
+      chain.push(declared);
+      chain.push(...extended);
+    }
     return chain;
   }
 
   // Merge a chain of configurations: for each key, the nearest one that
   // mentions it wins.
-  function resolve(chain) {
+  function mergeChain(chain) {
     const declared = {};
     // The chain is nearest first, so walk it backwards: the further
     // configurations are laid down first and the nearer ones overwrite them.
     for (let i = chain.length - 1; i >= 0; i -= 1) {
       for (const [key, value] of Object.entries(chain[i])) {
-        if (key === '$schema') continue;
+        if (key === '$schema' || key === 'extends') continue;
         declared[key] = value;
       }
     }
@@ -377,7 +428,7 @@ export function createSettings({ root, configPath = null }) {
   const cache = new Map();
   function settingsAt(dirRelPath) {
     if (cache.has(dirRelPath)) return cache.get(dirRelPath);
-    const resolved = buildSettings(resolve(chainFor(dirRelPath)));
+    const resolved = buildSettings(mergeChain(chainFor(dirRelPath)));
     cache.set(dirRelPath, resolved);
     return resolved;
   }
@@ -395,11 +446,16 @@ export function createSettings({ root, configPath = null }) {
     // directory the audit does not cover.
     registerConfig(dirRelPath, filePath) {
       const { declared, problems } = readConfigFile(filePath);
-      if (problems.length > 0) {
-        settings.configErrors.push({ path: filePath, problems });
+      const extendsProblems = [];
+      const extended = declared ? loadExtended(filePath, declared, extendsProblems) : [];
+      if (problems.length > 0 || extendsProblems.length > 0) {
+        settings.configErrors.push({
+          path: filePath,
+          problems: [...problems, ...extendsProblems],
+        });
         return;
       }
-      configByDir.set(dirRelPath, declared);
+      configByDir.set(dirRelPath, { declared, extended });
       settings.configPaths.push(filePath);
       // The settings of this directory and of every directory below it change.
       cache.clear();

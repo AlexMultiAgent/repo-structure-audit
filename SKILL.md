@@ -73,6 +73,9 @@ node <skill-dir>/scripts/audit-repo.mjs
   the built-in default. Before reporting a convention inside a package, look for a
   configuration file in that package — a directory one package calls scratch may be
   ordinary in another.
+- **A configuration may include another with `extends`.** The path is relative to the
+  file that names it; the including file wins over the file it includes. Use it to keep
+  conventions shared by several packages in one place rather than repeating them.
 - The script reads directories, markdown links, backticked path mentions and
   `.vscodeignore` / `.difyignore` files (at the repo root or inside a package directory).
   Agent instruction files are audited too, whichever the harness calls them (`CLAUDE.md`,

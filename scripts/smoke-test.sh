@@ -819,6 +819,59 @@ t_a_package_configuration_does_not_leak_into_a_sibling() {
   expect_match "a sibling does not inherit the package's scratch dir" '\[broken-link\].*packages/beta/work' "$output"
 }
 
+# --- a shared configuration can be included rather than repeated -----------
+t_a_shared_configuration_can_be_included() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/config" "$repo/packages/beta/work" "$repo/packages/alpha"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/work/notes.md"
+  # The shared conventions live in one file; the package includes it rather
+  # than repeating them.
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/config/audit-base.json"
+  printf '{"extends": ["../../config/audit-base.json"]}\n' > "$repo/packages/beta/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_no_match "the included scratch dir is skipped" '\[broken-link\].*packages/beta/work' "$output"
+  # A package that does not include it is unaffected.
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/alpha/notes.md"
+  output="$(node "$AUDIT" "$repo")"
+  expect_match "a package that does not include it is audited" '\[broken-link\].*packages/alpha/notes' "$output"
+}
+
+t_the_including_file_wins_over_the_included_one() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/config" "$repo/packages/beta/work" "$repo/packages/beta/other"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/beta/other/notes.md"
+  printf '{"scratchDirs": ["work"]}\n' > "$repo/config/audit-base.json"
+  printf '{"extends": ["../../config/audit-base.json"], "scratchDirs": ["other"]}\n' > "$repo/packages/beta/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the including file's own convention wins" '\[broken-link\].*packages/beta/work' "$output"
+  expect_no_match "the included convention does not apply" '\[broken-link\].*packages/beta/other' "$output"
+}
+
+t_a_broken_include_is_reported() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/beta"
+  printf '# Clean\n' > "$repo/README.md"
+  printf '{"extends": ["../../config/missing.json"]}\n' > "$repo/packages/beta/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo" 2>&1)"
+  expect_match "a missing included file is reported" 'extends' "$output"
+  expect_match "the missing file is named" 'missing.json' "$output"
+}
+
+t_an_include_cycle_is_reported() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/config" "$repo/packages/beta"
+  printf '# Clean\n' > "$repo/README.md"
+  printf '{"extends": ["../config/a.json"]}\n' > "$repo/config/a.json"
+  printf '{"extends": ["../../config/a.json"]}\n' > "$repo/packages/beta/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo" 2>&1)"
+  expect_match "an include cycle is reported" 'cycle' "$output"
+}
+
 # --- a repository declares its own conventions ------------------------------
 t_configured_conventions_are_recognised() {
   local repo; repo="$(workdir)/repo"
@@ -976,6 +1029,10 @@ for test in \
   t_a_package_inherits_the_keys_it_does_not_mention \
   t_an_invalid_package_configuration_names_its_own_path \
   t_a_package_configuration_does_not_leak_into_a_sibling \
+  t_a_shared_configuration_can_be_included \
+  t_the_including_file_wins_over_the_included_one \
+  t_a_broken_include_is_reported \
+  t_an_include_cycle_is_reported \
   t_invalid_configuration_is_reported \
   t_configuration_is_found_in_a_parent_directory \
   t_print_config_reports_the_effective_settings \
