@@ -6,6 +6,21 @@ each commit message states what changed and why.
 The project versions in 0.x until it is declared stable: a 0.x release may change
 anything without notice. After 1.0.0, semver applies.
 
+## 0.2.1 — 2027-01-01
+
+A guidance fix for the `agent-doc-size` warning: splitting an oversized agent doc now says to
+check what asserts on its text before moving any of it.
+
+### Changed
+
+- **Splitting an oversized agent doc.** The playbook step and the `agent-doc-size` row now say
+  to check who asserts on the doc's text first — tests, gate scripts and CI may assert literal
+  strings inside it (e.g. `must_present(..., "CLAUDE", ...)`), and an asserted block must stay
+  in place — and to put the rest in the notes directory the repository already uses
+  (`docs/agent-notes/` or `references/`), not a fixed `docs/`. The audit message now says
+  "move long detail to a notes file and link" instead of naming `docs/`.
+- The README and release-workflow example tag follows the 0.x numbering (`v0.2.1`).
+
 ## 0.2.0 — 2027-01-01
 
 The audit is harness-neutral and layout-agnostic, and a repository can declare its own
