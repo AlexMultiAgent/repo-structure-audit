@@ -88,6 +88,7 @@ repositories of a real workspace (419 warnings down to 1, and that one genuine):
 - Ignore rules resolve in one batched `git check-ignore --stdin` call: 300 markdown
   files audit in ~1s against ~15s before.
 
-## 0.1.0 and earlier
+## Before 0.2.0
 
-These releases predate the changelog; the commit history is the record.
+No release was tagged or published before v0.2.0 — the plugin manifest read `1.1.0`
+at one point, but it was never released. The commit history is the record.
