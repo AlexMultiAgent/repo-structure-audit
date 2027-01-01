@@ -6,6 +6,18 @@ each commit message states what changed and why.
 The project versions in 0.x until it is declared stable: a 0.x release may change
 anything without notice. After 1.0.0, semver applies.
 
+## 0.2.2 — 2027-01-02
+
+A changelog correction: the section that claimed releases before 0.2.0 now states there
+were none.
+
+### Fixed
+
+- The trailing section was headed `0.1.0 and earlier` and said those releases predate the
+  changelog. No release was ever tagged or published before v0.2.0 (the plugin manifest
+  read `1.1.0` at one point, but it was never released). It is now `## Before 0.2.0` and
+  says so.
+
 ## 0.2.1 — 2027-01-01
 
 A guidance fix for the `agent-doc-size` warning: splitting an oversized agent doc now says to
