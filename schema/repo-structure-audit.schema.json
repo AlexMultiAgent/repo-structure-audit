@@ -11,6 +11,18 @@
       "description": "Other configuration files to include, relative to this one. The first named wins over the later ones, and this file wins over all of them.",
       "items": { "type": "string", "minLength": 1 }
     },
+    "except": {
+      "type": "object",
+      "description": "Paths a convention is waived for, keyed by the convention. Each path is relative to this file and covers the path itself and everything below it; the convention is inert there — declared and built-in alike. Exemptions from every configuration in the chain apply.",
+      "additionalProperties": false,
+      "properties": {
+        "scratchDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "archiveDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "quarantineDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "skipDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "devDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
     "scratchDirs": {
       "type": "array",
       "description": "Directory names treated as scratch space. A glob pattern; `*` matches any run of characters except `/`, `**` matches across `/`, `?` matches one character, and `{date}` matches 2026-12-31, 2026_12_31 or 20261231.",

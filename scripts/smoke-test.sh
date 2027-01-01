@@ -950,6 +950,86 @@ t_the_first_config_flag_wins() {
   expect_match "the later --config does not apply" '\[broken-link\].*packages/beta/shed' "$output"
 }
 
+# --- a convention can be waived for one path --------------------------------
+# The rule and its exception live in the same file: `work` is scratch
+# everywhere except under packages/legacy.
+t_an_excepted_path_is_not_scratch() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/legacy/work" "$repo/packages/keep/work"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/keep/work/notes.md"
+  printf '{"scratchDirs": ["work"], "except": {"scratchDirs": ["packages/legacy/work"]}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the excepted path is audited" '\[broken-link\].*packages/legacy/work' "$output"
+  expect_no_match "the other path is still scratch" '\[broken-link\].*packages/keep/work' "$output"
+}
+
+t_an_except_path_covers_its_subtree() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/legacy/work" "$repo/packages/legacy/deeper/work"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/work/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/deeper/work/notes.md"
+  printf '{"scratchDirs": ["work"], "except": {"scratchDirs": ["packages/legacy"]}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "a dir under the exempt subtree is audited" '\[broken-link\].*packages/legacy/work' "$output"
+  expect_match "a deeper dir under it is audited too" '\[broken-link\].*packages/legacy/deeper/work' "$output"
+}
+
+t_an_except_applies_to_built_in_conventions_too() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/legacy/tmp"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/tmp/notes.md"
+  printf '{"except": {"scratchDirs": ["packages/legacy"]}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "a built-in scratch dir inside the exempt path is audited" '\[broken-link\].*packages/legacy/tmp' "$output"
+}
+
+t_an_excepted_quarantine_dir_is_audited() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/legacy/quarantine-20260101" "$repo/packages/keep/quarantine-20260101"
+  git -C "$repo" init -q
+  printf '# Clean\n' > "$repo/README.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/legacy/quarantine-20260101/notes.md"
+  printf -- '- [gone](missing.md)\n' > "$repo/packages/keep/quarantine-20260101/notes.md"
+  printf '{"except": {"quarantineDirs": ["packages/legacy"]}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the excepted quarantine dir's links are audited" '\[broken-link\].*packages/legacy/quarantine' "$output"
+  expect_no_match "the other quarantine dir is still exempt" '\[broken-link\].*packages/keep/quarantine' "$output"
+}
+
+t_an_excepted_dev_dir_is_not_a_developer_dir() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/packages/a/custom-dev" "$repo/packages/b/custom-dev"
+  printf '{"name":"x","engines":{"vscode":"^1.90.0"}}\n' > "$repo/packages/a/package.json"
+  printf '{"name":"y","engines":{"vscode":"^1.90.0"}}\n' > "$repo/packages/b/package.json"
+  printf '# Clean\n' > "$repo/README.md"
+  printf 'x\n' > "$repo/packages/a/custom-dev/blob.txt"
+  printf 'x\n' > "$repo/packages/b/custom-dev/blob.txt"
+  printf '{"devDirs": ["custom-dev"], "except": {"devDirs": ["packages/b"]}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo")"
+  expect_match "the first package's dev dir is reported" '\[packaging-exclusion\].*packages/a/ has no' "$output"
+  expect_no_match "the excepted package's dev dir is not reported" '\[packaging-exclusion\].*packages/b/' "$output"
+}
+
+t_an_invalid_except_is_reported() {
+  local repo; repo="$(workdir)/repo"
+  mkdir -p "$repo/docs"
+  printf '# Clean\n' > "$repo/README.md"
+  printf '# Index\n' > "$repo/docs/README.md"
+  printf '{"except": {"scratchDir": ["work"]}}\n' > "$repo/.repo-structure-audit.json"
+  local output; output="$(node "$AUDIT" "$repo" 2>&1)"
+  expect_match "an unknown except sub-key is reported" 'unknown key "except.scratchDir"' "$output"
+  printf '{"except": ["work"]}\n' > "$repo/.repo-structure-audit.json"
+  output="$(node "$AUDIT" "$repo" 2>&1)"
+  expect_match "an except that is not an object is reported" '"except" must be an object' "$output"
+}
+
 # --- a repository declares its own conventions ------------------------------
 t_configured_conventions_are_recognised() {
   local repo; repo="$(workdir)/repo"
@@ -1116,6 +1196,12 @@ for test in \
   t_an_included_file_can_include_another \
   t_the_config_flag_can_be_given_more_than_once \
   t_the_first_config_flag_wins \
+  t_an_excepted_path_is_not_scratch \
+  t_an_except_path_covers_its_subtree \
+  t_an_except_applies_to_built_in_conventions_too \
+  t_an_excepted_quarantine_dir_is_audited \
+  t_an_excepted_dev_dir_is_not_a_developer_dir \
+  t_an_invalid_except_is_reported \
   t_invalid_configuration_is_reported \
   t_configuration_is_found_in_a_parent_directory \
   t_print_config_reports_the_effective_settings \

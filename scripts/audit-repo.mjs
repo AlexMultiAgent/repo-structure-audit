@@ -151,8 +151,10 @@ function add(level, check, message, path) {
   findings.push({ level, check, message, path });
 }
 
-function shouldSkipDir(name, inForce) {
-  return inForce.skipDirs.has(name) || name.startsWith('.') || inForce.isScratchDir(name);
+function shouldSkipDir(name, inForce, relDirPath) {
+  if (name.startsWith('.')) return true;
+  if (!inForce.isExempt('skipDirs', relDirPath) && inForce.skipDirs.has(name)) return true;
+  return inForce.isScratchDir(name, relDirPath);
 }
 
 // Walk the tree, registering the configuration file each directory holds.
@@ -173,9 +175,10 @@ function walk(dir, out = [], dirs = null, relPath = '') {
   for (const entry of entries) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!shouldSkipDir(entry.name, inForce)) {
+      const childPath = relPath ? `${relPath}/${entry.name}` : entry.name;
+      if (!shouldSkipDir(entry.name, inForce, childPath)) {
         if (dirs) dirs.push(full);
-        walk(full, out, dirs, relPath ? `${relPath}/${entry.name}` : entry.name);
+        walk(full, out, dirs, childPath);
       }
     } else if (entry.isFile()) {
       out.push(full);
@@ -394,6 +397,7 @@ if (printConfig) {
     ignoreFiles: root.declared.ignoreFiles ?? [],
     packageMarkers: root.declared.packageMarkers ?? [],
     documentExtensions: root.declared.documentExtensions ?? [],
+    except: root.declared.except ?? {},
     agentDocLimit: root.agentDocLimit,
     markdownLineLimit: root.markdownLineLimit,
     rootClutterThreshold: root.rootClutterThreshold,
@@ -416,7 +420,7 @@ const rootEntries = readdirSync(root, { withFileTypes: true });
 const NON_PROJECT_DIR = /^(__pycache__|__MACOSX)$/i;
 const topDirs = rootEntries
   .filter((entry) => entry.isDirectory()
-    && !shouldSkipDir(entry.name, settings.rootSettings)
+    && !shouldSkipDir(entry.name, settings.rootSettings, entry.name)
     && !NON_PROJECT_DIR.test(entry.name))
   .map((entry) => entry.name);
 
@@ -474,8 +478,9 @@ function collectPackageRoots(dir, relPath = '') {
     return;
   }
   for (const entry of entries) {
-    if (!entry.isDirectory() || shouldSkipDir(entry.name, inForce)) continue;
-    collectPackageRoots(join(dir, entry.name), relPath ? `${relPath}/${entry.name}` : entry.name);
+    const childPath = relPath ? `${relPath}/${entry.name}` : entry.name;
+    if (!entry.isDirectory() || shouldSkipDir(entry.name, inForce, childPath)) continue;
+    collectPackageRoots(join(dir, entry.name), childPath);
   }
 }
 collectPackageRoots(root);
@@ -486,7 +491,7 @@ for (const entry of rootEntries) {
   if (entry.isFile() && ARTIFACT_FILE.test(entry.name)) {
     add('WARN', 'root-artifacts', `build artifact at repo root: ${relPath} (move to a git-ignored scratch dir or delete)`, relPath);
   }
-  if (entry.isDirectory() && settings.rootSettings.isScratchDir(entry.name)) {
+  if (entry.isDirectory() && settings.rootSettings.isScratchDir(entry.name, entry.name)) {
     if (isGitIgnored(relPath)) {
       add('INFO', 'scratch-dir', `scratch directory at repo root (git-ignored): ${relPath}/`, relPath);
     } else if (!isInGitRepo() && mentionsPath(rootIndexText, entry.name)) {
@@ -587,8 +592,11 @@ if (!isInGitRepo()) {
 function checkIgnoreFile(ignorePath) {
   const pkgDir = dirname(ignorePath);
   const ignoreName = basename(ignorePath);
-  // A package's own conventions govern the directories it ships.
-  const inForce = settings.settingsAt(rel(pkgDir));
+  // A package's own conventions govern the directories it ships, and a
+  // package exempted from the dev-dir convention ships none of them.
+  const relPkg = rel(pkgDir);
+  const inForce = settings.settingsAt(relPkg);
+  const devDirNames = inForce.isExempt('devDirs', relPkg) ? [] : inForce.devDirs;
   const ignoreRules = readFileSync(ignorePath, 'utf8')
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -620,7 +628,7 @@ function checkIgnoreFile(ignorePath) {
     }
     return ignored;
   };
-  for (const dirName of inForce.devDirs) {
+  for (const dirName of devDirNames) {
     const full = join(pkgDir, dirName);
     let isDir = false;
     try {
@@ -682,7 +690,9 @@ function isShippablePackage(pkgDir) {
 for (const pkgDir of packageRoots) {
   if (ignoreFileDirs.has(pkgDir)) continue;
   if (!isShippablePackage(pkgDir)) continue;
-  const leaked = settings.settingsAt(rel(pkgDir)).devDirs.filter((dirName) => {
+  const pkgInForce = settings.settingsAt(rel(pkgDir));
+  const devDirNames = pkgInForce.isExempt('devDirs', rel(pkgDir)) ? [] : pkgInForce.devDirs;
+  const leaked = devDirNames.filter((dirName) => {
     const full = join(pkgDir, dirName);
     try {
       return existsSync(full) && statSync(full).isDirectory();
@@ -815,8 +825,8 @@ function isAndroidResourceDir(full) {
 // The conventions in force for the directory's *parent* decide whether the
 // directory itself is an archive: a directory's own configuration governs its
 // contents, not its own name.
-function holdsHistoricalMaterial(full, name, inForce) {
-  if (inForce.isQuarantineDir(name)) return true;
+function holdsHistoricalMaterial(full, name, inForce, relDirPath) {
+  if (inForce.isQuarantineDir(name, relDirPath)) return true;
   if (HISTORICAL_NAME.test(name)) return true;
   const files = walk(full);
   return files.some((file) => OLD_FILE_NAME.test(basename(file)));
@@ -845,10 +855,12 @@ for (const dir of [root, ...allDirs]) {
   }
   const inForce = settings.settingsAt(relDir);
   for (const entry of entries) {
-    if (!entry.isDirectory() || shouldSkipDir(entry.name, inForce)) continue;
+    const childPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (!entry.isDirectory() || shouldSkipDir(entry.name, inForce, childPath)) continue;
     const full = join(dir, entry.name);
-    const isQuarantine = inForce.isQuarantineDir(entry.name);
-    if ((isQuarantine || inForce.isArchiveDir(entry.name)) && holdsHistoricalMaterial(full, entry.name, inForce)
+    const isQuarantine = inForce.isQuarantineDir(entry.name, childPath);
+    if ((isQuarantine || inForce.isArchiveDir(entry.name, childPath))
+        && holdsHistoricalMaterial(full, entry.name, inForce, childPath)
         && !isAndroidResourceDir(full)) {
       registerArchiveDir(full, isQuarantine);
     }

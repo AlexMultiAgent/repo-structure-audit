@@ -120,6 +120,23 @@ The path is relative to the configuration file that names it. The including file
 the file it includes, the first file named wins over the later ones, and a file that
 includes itself — directly or through another file — is reported rather than followed.
 
+**Waiving a convention for one path.** A rule and its exception live in the same file:
+`except` names the paths a convention does not apply to. Each path is relative to the
+configuration file that declares it, and covers the path itself and everything below it.
+The convention is inert there — declared and built-in alike:
+
+```json
+{
+  "scratchDirs": ["work"],
+  "except": { "scratchDirs": ["packages/legacy/work"] }
+}
+```
+
+Every package but `packages/legacy` treats `work/` as scratch; inside that subtree the
+audit walks it like any other directory. Exemptions can waive `scratchDirs`,
+`archiveDirs`, `quarantineDirs`, `skipDirs` and `devDirs`. They union across the whole
+chain — every configuration's exemption applies, and there is no way to un-exempt.
+
 **Composing several sources.** `extends` may name several files, and `--config` may be
 given more than once. The files are composed in the order given, each key resolved
 independently: a team-wide file and a product-wide file can each carry their own keys, and
@@ -150,6 +167,8 @@ keys are matched exactly.
 
 | Key | Kind | Matches | Built-in default |
 | --- | --- | --- | --- |
+| `except` | object | — | none |
+| `extends` | paths | — | none |
 | `scratchDirs` | glob | directory name | `tmp`, `temp`, `scratch`, `_tmp`, `临时…`, `暂存…` |
 | `archiveDirs` | glob | directory name | `plan`, `plans`, `spec`, `specs`, `archive`, `archives`, `historical` |
 | `quarantineDirs` | glob | directory name | `_待清理_…`, `_archive_…`, `archived-…` |

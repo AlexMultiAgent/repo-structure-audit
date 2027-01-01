@@ -78,6 +78,12 @@ node <skill-dir>/scripts/audit-repo.mjs
   conventions shared by several packages in one place rather than repeating them.
   `extends` may name several files, and `--config` may be given more than once — the
   files are composed in the order given, and the first one wins where they overlap.
+- **A convention can be waived for one path with `except`.** The rule and its exception
+  live in the same file: `{"scratchDirs": ["work"], "except": {"scratchDirs": ["packages/legacy/work"]}}`
+  treats `work/` as scratch everywhere except under that path. The path is relative to the
+  declaring file and covers its subtree; the convention is inert there, built-ins
+  included. Before reporting a directory as scratch/archive/quarantine, check whether an
+  `except` waives the convention at that path.
 - The script reads directories, markdown links, backticked path mentions and
   `.vscodeignore` / `.difyignore` files (at the repo root or inside a package directory).
   Agent instruction files are audited too, whichever the harness calls them (`CLAUDE.md`,

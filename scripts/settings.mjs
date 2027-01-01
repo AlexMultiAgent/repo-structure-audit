@@ -14,7 +14,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 
 export const CONFIG_FILE_NAME = '.repo-structure-audit.json';
 
@@ -22,6 +22,7 @@ export const CONFIG_FILE_NAME = '.repo-structure-audit.json';
 // file and this list must agree; a smoke test asserts they do.
 export const CONFIG_KEYS = {
   extends: 'paths',
+  except: 'except',
   scratchDirs: 'glob',
   archiveDirs: 'glob',
   quarantineDirs: 'glob',
@@ -37,6 +38,14 @@ export const CONFIG_KEYS = {
   markdownLineLimit: 'number',
   rootClutterThreshold: 'number',
 };
+
+// The convention keys a path can be exempted from. These name directories,
+// so "this directory is not one of those" is meaningful. `outputDirs` is
+// deliberately absent: it is matched against the first segment of a path
+// literal in a script, which has no directory of its own to exempt.
+export const EXEMPTABLE_KEYS = [
+  'scratchDirs', 'archiveDirs', 'quarantineDirs', 'skipDirs', 'devDirs',
+];
 
 // --- the built-in conventions ----------------------------------------------
 
@@ -200,10 +209,10 @@ function editDistance(a, b) {
   return previous[cols - 1];
 }
 
-function suggestKey(key) {
+function suggestKey(key, candidates = Object.keys(CONFIG_KEYS)) {
   let best = null;
   let bestDistance = Infinity;
-  for (const candidate of Object.keys(CONFIG_KEYS)) {
+  for (const candidate of candidates) {
     const distance = editDistance(key.toLowerCase(), candidate.toLowerCase());
     if (distance < bestDistance) {
       bestDistance = distance;
@@ -233,6 +242,31 @@ function validateConfig(config) {
     if (kind === 'number') {
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
         problems.push(`"${key}" must be a non-negative integer, got ${JSON.stringify(value)}`);
+      }
+      continue;
+    }
+    if (kind === 'except') {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        problems.push(`"except" must be an object mapping convention keys to paths, got ${JSON.stringify(value)}`);
+        continue;
+      }
+      for (const [subKey, subValue] of Object.entries(value)) {
+        if (!EXEMPTABLE_KEYS.includes(subKey)) {
+          const suggestion = suggestKey(subKey, EXEMPTABLE_KEYS);
+          problems.push(suggestion
+            ? `unknown key "except.${subKey}" (did you mean "except.${suggestion}"?)`
+            : `unknown key "except.${subKey}"`);
+          continue;
+        }
+        if (!Array.isArray(subValue)) {
+          problems.push(`"except.${subKey}" must be an array of paths, got ${JSON.stringify(subValue)}`);
+          continue;
+        }
+        subValue.forEach((entry, index) => {
+          if (typeof entry !== 'string' || entry.trim() === '') {
+            problems.push(`"except.${subKey}[${index}]" must be a non-empty path`);
+          }
+        });
       }
       continue;
     }
@@ -292,17 +326,33 @@ function buildSettings(declared) {
     list('documentExtensions', BUILT_IN_DOCUMENT_EXTENSIONS).map((ext) => ext.toLowerCase()),
   );
 
+  // The paths a convention has been waived for, keyed by the convention. An
+  // exemption covers the path itself and everything below it, and it silences
+  // the whole convention there — declared and built-in alike. `relDir` is the
+  // directory's path relative to the audit root; without one there is nothing
+  // to compare against.
+  const except = declared.except ?? {};
+  const isExempt = (key, relDir) => {
+    const paths = except[key];
+    if (!paths || !relDir) return false;
+    return paths.some((exemptPath) => relDir === exemptPath || relDir.startsWith(`${exemptPath}/`));
+  };
+
   return {
     declared,
-    isScratchDir(name) {
+    isExempt,
+    isScratchDir(name, relDir) {
+      if (isExempt('scratchDirs', relDir)) return false;
       if (BUILT_IN_SCRATCH_DIR.test(name)) return true;
       return scratchGlobs.some((pattern) => pattern.test(name));
     },
-    isArchiveDir(name) {
+    isArchiveDir(name, relDir) {
+      if (isExempt('archiveDirs', relDir)) return false;
       if (BUILT_IN_ARCHIVE_DIRS.has(name.toLowerCase())) return true;
       return archiveGlobs.some((pattern) => pattern.test(name));
     },
-    isQuarantineDir(name) {
+    isQuarantineDir(name, relDir) {
+      if (isExempt('quarantineDirs', relDir)) return false;
       if (BUILT_IN_QUARANTINE_DIR.test(name)) return true;
       return quarantineGlobs.some((pattern) => pattern.test(name));
     },
@@ -347,6 +397,21 @@ export function createSettings({ root, configPaths = [] }) {
   // extends itself, directly or through another file, is a cycle and is
   // reported rather than followed.
   const loadingStack = new Set();
+  // Turn an `except` declaration into paths relative to the audit root, so
+  // the matchers can compare them against a directory's path directly. Each
+  // path is relative to the configuration file that declares it — the same
+  // rule `extends` follows.
+  function resolveExcept(declared, configDirAbs) {
+    const raw = declared?.except;
+    if (!raw) return undefined;
+    const resolved = {};
+    for (const [key, paths] of Object.entries(raw)) {
+      resolved[key] = paths.map((reference) => (
+        relative(root, resolve(configDirAbs, reference)).split('\\').join('/').replace(/\/+$/, '')
+      ));
+    }
+    return resolved;
+  }
   function loadExtended(basePath, declared, problems) {
     const extended = declared.extends;
     if (!extended) return [];
@@ -368,7 +433,7 @@ export function createSettings({ root, configPaths = [] }) {
         loadingStack.delete(target);
         continue;
       }
-      loaded.push(read.declared);
+      loaded.push({ declared: read.declared, except: resolveExcept(read.declared, dirname(target)) });
       loaded.push(...loadExtended(target, read.declared, problems));
       loadingStack.delete(target);
     }
@@ -389,7 +454,11 @@ export function createSettings({ root, configPaths = [] }) {
         error: `invalid configuration in ${path}:\n${lines.join('\n')}`,
       };
     }
-    outerConfigs.push({ declared, extended });
+    outerConfigs.push({
+      declared,
+      except: resolveExcept(declared, dirname(path)),
+      extended,
+    });
   }
 
   // The configurations that apply to a directory: the ones found inside the
@@ -397,37 +466,45 @@ export function createSettings({ root, configPaths = [] }) {
   // configuration is followed by the ones it extends, so an extension is
   // nearer than the directory that holds the file naming it.
   function chainFor(dirRelPath) {
-    const chain = [];
+    const entries = [];
     let dir = dirRelPath;
     for (;;) {
       const found = configByDir.get(dir);
       if (found) {
-        chain.push(found.declared);
-        chain.push(...found.extended);
+        entries.push({ declared: found.declared, except: found.except });
+        entries.push(...found.extended);
       }
       if (dir === '') break;
       const slash = dir.lastIndexOf('/');
       dir = slash === -1 ? '' : dir.slice(0, slash);
     }
-    for (const { declared, extended } of outerConfigs) {
-      chain.push(declared);
-      chain.push(...extended);
+    for (const outer of outerConfigs) {
+      entries.push({ declared: outer.declared, except: outer.except });
+      entries.push(...outer.extended);
     }
-    return chain;
+    return entries;
   }
 
   // Merge a chain of configurations: for each key, the nearest one that
-  // mentions it wins.
-  function mergeChain(chain) {
+  // mentions it wins. Exemptions are the one exception to that rule — they
+  // union across the whole chain, because an exemption only narrows, and
+  // every configuration's narrowing applies.
+  function mergeChain(entries) {
     const declared = {};
+    const except = {};
     // The chain is nearest first, so walk it backwards: the further
     // configurations are laid down first and the nearer ones overwrite them.
-    for (let i = chain.length - 1; i >= 0; i -= 1) {
-      for (const [key, value] of Object.entries(chain[i])) {
-        if (key === '$schema' || key === 'extends') continue;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const { declared: entryDeclared, except: entryExcept } = entries[i];
+      for (const [key, value] of Object.entries(entryDeclared)) {
+        if (key === '$schema' || key === 'extends' || key === 'except') continue;
         declared[key] = value;
       }
+      for (const [key, paths] of Object.entries(entryExcept ?? {})) {
+        except[key] = [...(except[key] ?? []), ...paths];
+      }
     }
+    declared.except = except;
     return declared;
   }
 
@@ -461,7 +538,11 @@ export function createSettings({ root, configPaths = [] }) {
         });
         return;
       }
-      configByDir.set(dirRelPath, { declared, extended });
+      configByDir.set(dirRelPath, {
+        declared,
+        except: resolveExcept(declared, dirname(filePath)),
+        extended,
+      });
       settings.configPaths.push(filePath);
       // The settings of this directory and of every directory below it change.
       cache.clear();
